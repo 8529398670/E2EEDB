@@ -12,10 +12,45 @@ import (
 	encryption "github.com/8529398670/E2EEDB/server/encryption"
 )
 
+// An account's kind. A person signs in; a service account (ProjectPortal's
+// own, see portal.go) only ever has API keys. Rows written before kinds
+// existed have none, and read as a person (User.KindOrPerson).
 const (
-	RoleAdmin = "admin"
-	RoleUser  = "user"
+	KindPerson  = "person"
+	KindService = "service"
 )
+
+const (
+	RoleAdmin  = "admin"
+	RoleUser   = "user"
+	// RoleViewer may read everything a user may, and change nothing: the
+	// server answers 403 view_only to anything but a read (see
+	// security.ViewOnly). Ranked viewer < user < admin.
+	RoleViewer = "viewer"
+)
+
+// RoleRank orders the roles, viewer < user < admin. An unknown role ranks
+// lowest, below a viewer, so a bad row never grants anything.
+func RoleRank( role string ) ( rank int ) {
+	switch role {
+	case RoleViewer:
+		rank = 1
+	case RoleUser:
+		rank = 2
+	case RoleAdmin:
+		rank = 3
+	}
+	return
+}
+
+// LowerRole is the lower of two roles: what a key may do, given its own role
+// and its account's.
+func LowerRole( a string , b string ) ( result string ) {
+	result = a
+	if RoleRank( b ) < RoleRank( a ) { result = b }
+	if RoleRank( result ) == 0 { result = RoleViewer }
+	return
+}
 
 // User: links are the way in. A password is optional and off by default (see
 // password.go): an account gets one only by signing in with a link first, so
@@ -27,6 +62,17 @@ type User struct {
 	Role        string     `json:"role"`
 	CreatedAt   time.Time  `json:"created_at"`
 	DisabledAt  *time.Time `json:"disabled_at,omitempty"`
+	// ExpiresAt is when the account stops working, nil for never. Once it
+	// passes the account counts as disabled everywhere (Disabled), and the
+	// housekeeping job disables it for real and revokes its access
+	// (ExpireAccounts). Set by an admin (SetUserExpiry), never on the owner.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// Kind is KindPerson or KindService; empty is a person.
+	Kind string `json:"kind,omitempty"`
+	// SignsInOwner is a service account the owner lets make one-time login
+	// links for the owner (portal contract owner_sign_in, see portal.go).
+	// Only the owner turns it on or off.
+	SignsInOwner bool `json:"signs_in_owner,omitempty"`
 	// TOTP secrets are encrypted here as well as with the record, because
 	// server.encrypt_at_rest can be off and a secret cannot be hashed. See
 	// two_factor.go.
@@ -43,8 +89,30 @@ type User struct {
 	ThemeID string  `json:"theme_id,omitempty"`
 }
 
+// Disabled is true for an account switched off, and for one whose expiry
+// has passed: sign-in, its sessions and its keys all stop at once, before the
+// housekeeping job gets round to it.
 func ( user *User ) Disabled() ( result bool ) {
-	result = user.DisabledAt != nil
+	result = user.DisabledAt != nil || user.Expired()
+	return
+}
+
+// Expired is true once ExpiresAt has passed.
+func ( user *User ) Expired() ( result bool ) {
+	result = user.ExpiresAt != nil && time.Now().UTC().After( *user.ExpiresAt )
+	return
+}
+
+// KindOrPerson is the account's kind, a person when none was written.
+func ( user *User ) KindOrPerson() ( kind string ) {
+	kind = user.Kind
+	if kind == "" { kind = KindPerson }
+	return
+}
+
+// IsService is true for a service account: keys only, never signed into.
+func ( user *User ) IsService() ( result bool ) {
+	result = user.Kind == KindService
 	return
 }
 
@@ -54,7 +122,7 @@ func ( user *User ) IsAdmin() ( result bool ) {
 }
 
 func ValidRole( role string ) ( result bool ) {
-	result = role == RoleAdmin || role == RoleUser
+	result = role == RoleAdmin || role == RoleUser || role == RoleViewer
 	return
 }
 
@@ -209,6 +277,11 @@ func SetUserRole( store *db.Store , user_id uint64 , actor_id uint64 , role stri
 		if tx_err = refuseOwnerTx( tx , user_id ); tx_err != nil { return }
 		if user.Role == role { return }
 		if tx_err = mayActOnTx( tx , actor_id , user ); tx_err != nil { return }
+		// A service account is an admin, always (portal.go).
+		if user.IsService() {
+			tx_err = ErrServiceAccount
+			return
+		}
 		user.Role = role
 		if tx_err = tx.Put( db.BucketUsers , key , user ); tx_err != nil { return }
 		changed = true

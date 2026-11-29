@@ -29,7 +29,7 @@ const Title = "E2EEDB API"
 const Version = "1.0.0"
 
 // About is the opening paragraph of both files.
-const About = "Every route this server answers, apart from the pages at /login/* and /join/*. Generated from the code by scripts/api_docs.sh: an app's own routes get their docs the same way, and a test fails until they do."
+const About = "Every route this server answers, apart from the pages at /login/*, /join/* and /docs/*. Generated from the code by scripts/api_docs.sh: an app's own routes get their docs the same way, and a test fails until they do."
 
 // Access says who may call a route. The zero value is anyone signed in, by a
 // browser session or an API key.
@@ -206,6 +206,8 @@ var errorMeanings = map[int]string{
 // ErrorReply is the body of every error.
 type ErrorReply struct {
 	Error     string `json:"error"`
+	Code      string `json:"code,omitempty" jsonschema:"enum=not_authenticated,enum=not_admin,enum=view_only,enum=session_only,enum=owner_required,enum=owner_protected,enum=key_minting_off,enum=service_account,enum=not_found,enum=invalid,enum=conflict,enum=rate_limited,enum=forbidden" jsonschema_description:"On a 4xx: why, for a program to branch on (error is for a person). The list is closed."`
+	Field     string `json:"field,omitempty" jsonschema_description:"On a 400 about one field: its name."`
 	RequestID string `json:"request_id,omitempty" jsonschema_description:"On a 5xx: the reference that finds this failure in the log."`
 }
 

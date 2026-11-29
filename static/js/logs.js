@@ -47,7 +47,7 @@ const Logs = {
     Dom.get( "logs-live" ).addEventListener( "click" , () => this.toggleLive() );
     Dom.onPress( Dom.get( "logs-prune" ) , () => this.onPrune() );
     Dom.onPress( Dom.get( "ip-names-add" ) , () => this.onNameIp( "" , "" ) );
-    window.addEventListener( "hashchange" , () => this.followScreen() );
+    window.addEventListener( "nav" , () => this.followScreen() );
     // The calendar's popup keeps 16px from the window's edges, so on a phone
     // it does not run into the side of the screen. Clicks inside it (the month
     // arrows) leave it open; a picked day closes it (pick).
@@ -452,6 +452,8 @@ const Logs = {
     const actor = entry.actor || {};
     if ( !actor.user_id ) return I18n.get( "logs.anonymous" );
     const name = actor.name || "#" + actor.user_id;
+    // A key by its name ("ProjectPortal · key portal"), else the plain note.
+    if ( actor.method === "api_key" && actor.key_name ) return name + " " + I18n.get( "logs.via_named_key" ).replace( "{name}" , () => actor.key_name );
     return actor.method === "api_key" ? name + " " + I18n.get( "logs.via_key" ) : name;
   },
 

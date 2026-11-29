@@ -1,10 +1,11 @@
 # Written by the skill that scaffolded this app; `webserver-upgrade` reads and
 # updates it. Commit it: it is how an update knows where this app started.
 skill: go-webserver
-commit: bbf724139c0ec0230e2d731917628fe22da83ed4
+commit: bdc6937c460d388dac30ddfbba4cabd09688c61b
 project_name: "E2EEDB"
 slug: e2eedb
 module_path: github.com/8529398670/E2EEDB
 port: 26862
 features: [api_keys, two_factor, backups]
 pruned: [files, invite_links, mcp, metrics, passwords, webhooks]
+skipped: [bulk-routes, fresh-assets, osu-theme, theme-builtin-changes, theme-builtins-seen, theme-top-bar]

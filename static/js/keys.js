@@ -30,11 +30,11 @@ const Keys = {
     if ( me.openapi_url ) {
       Dom.get( "key-spec-link" ).setAttribute( "href" , me.openapi_url );
       Dom.show( Dom.get( "key-spec-line" ) , true );
-      // The same reference written for people, config/api.md, where the
-      // repository's site renders it -- RepoFile( "config/api.md" ) on the
-      // server. Only with app.repo: the server keeps no copy of its own.
-      if ( me.repo ) {
-        Dom.get( "key-doc-link" ).setAttribute( "href" , me.repo + "/blob/HEAD/config/api.md" );
+      // The same reference written for people, config/api.md: where the
+      // repository's site renders it when app.repo is set, else this
+      // server's own /docs/api page.
+      if ( me.api_doc_url ) {
+        Dom.get( "key-doc-link" ).setAttribute( "href" , me.api_doc_url );
         Dom.show( Dom.get( "key-doc-part" ) , true );
       }
     }
@@ -131,13 +131,15 @@ const Keys = {
     this.onTargetChange();
   },
 
-  // An admin role is only a real choice for an admin account.
+  // A key never outranks its account (viewer < user < admin), so only the
+  // roles up to the account's own are offered.
   onTargetChange() {
     const target = this.targets.get( Dom.get( "user-key-user" ).value );
     const role = Dom.get( "user-key-role" );
-    const admin = target !== undefined && target.role === "admin";
-    role.querySelector( "option[value=admin]" ).disabled = !admin;
-    if ( !admin ) role.value = "user";
+    const rank = { viewer: 1 , user: 2 , admin: 3 };
+    const ceiling = target === undefined ? 2 : rank[ target.role ] || 1;
+    role.querySelectorAll( "option" ).forEach( ( option ) => { option.disabled = rank[ option.value ] > ceiling; } );
+    if ( rank[ role.value ] > ceiling ) role.value = ceiling >= 2 ? "user" : "viewer";
   },
 
   async onCreateFor( event ) {

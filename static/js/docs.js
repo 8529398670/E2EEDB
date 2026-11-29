@@ -46,7 +46,7 @@ const Docs = {
   picked: new Set(),
   // The document in the editor: { collection , id , version , isNew , text }.
   open: null,
-  // A #docs/<collection>/<id> link opened while locked, for unlockWith.
+  // A /docs/<collection>/<id> link opened while locked, for unlockWith.
   pendingLink: null,
   // How long the last passphrase unlock or wrap took, in ms.
   lastPassphraseMs: null,
@@ -83,8 +83,8 @@ const Docs = {
     this.setupEditor();
     Dom.onPress( Dom.get( "docs-editor-delete" ) , () => this.open && this.remove( this.open.collection , this.open.id ) );
     Dom.get( "docs-editor-close" ).addEventListener( "click" , () => this.closeEditor() );
-    window.addEventListener( "hashchange" , () => {
-      if ( Nav.current() === "docs" ) DocsTree.refresh();
+    window.addEventListener( "nav" , ( event ) => {
+      if ( event.detail.screen === "docs" ) DocsTree.refresh();
     } );
     this.renderLock();
     this.showNothing();
@@ -531,7 +531,7 @@ const Docs = {
   // The address bar follows the open document, so it is always a link to it.
   showPath( path ) {
     if ( window.location.pathname === path ) return;
-    history.replaceState( history.state , "" , path + ( path === "/" ? "#docs" : "" ) );
+    history.replaceState( history.state , "" , path );
   },
 
   // Shows the linked document's collection, and opens the document once there
@@ -1203,7 +1203,7 @@ const Docs = {
   },
 
   closeEditor() {
-    if ( this.linked() ) this.showPath( "/" );
+    if ( this.linked() ) this.showPath( "/documents" );
     this.open = null;
     this.setText( "" );
     Dom.show( Dom.get( "docs-editor-card" ) , false );

@@ -16,6 +16,7 @@ import (
 
 	fiber "github.com/gofiber/fiber/v3"
 
+	apidoc "github.com/8529398670/E2EEDB/server/apidoc"
 	config "github.com/8529398670/E2EEDB/server/config"
 	db "github.com/8529398670/E2EEDB/server/db"
 	encryption "github.com/8529398670/E2EEDB/server/encryption"
@@ -68,17 +69,25 @@ func ( actor *Actor ) KeyID() ( result string ) {
 	return
 }
 
-// Lineage is the API key behind this request, directly or through the
-// session one of its login links signed in, or "". Whatever the request
-// makes that is a way in -- a login link, an API key -- records it, so
-// revoking that key stops those too (models.KeyLineageLive).
-func ( actor *Actor ) Lineage() ( result string ) {
-	switch {
-	case actor.APIKey != nil:
-		result = actor.APIKey.ID
-	case actor.Session != nil:
-		result = actor.Session.MintedByKey
-	}
+// LineageKey is the key whatever this request makes is answerable to: the
+// calling key, or for a browser session that a key's login link opened, that
+// key (models.Session.MintedByKey). Every key, login link and invite link a
+// request makes records it, so revoking the key -- or its expiry, for a key --
+// ends what it made through a session too (models.KeyLineageLive follows the
+// chain up). KeyID stays the calling key alone,
+// for what only a key does to itself (rotating).
+func ( actor *Actor ) LineageKey() ( result string ) {
+	result = actor.KeyID()
+	if result == "" && actor.Session != nil { result = actor.Session.MintedByKey }
+	return
+}
+
+// KeyBorn is true for a browser session a key's login link opened. It may do
+// what any session does, except what would hand out a way in that nothing ties
+// to the key: a password, a PIN, two-factor, or a fresh secret for another key.
+// Those need a session the person signed in to themselves.
+func ( actor *Actor ) KeyBorn() ( result bool ) {
+	result = actor.KeyID() == "" && actor.Session != nil && actor.Session.MintedByKey != ""
 	return
 }
 
@@ -277,7 +286,7 @@ func ( guard *Guard ) RestrictScopedKeys( c fiber.Ctx ) ( err error ) {
 // you can do silently.
 func ( guard *Guard ) RequireLogin( c fiber.Ctx ) ( err error ) {
 	if ActorFrom( c ) == nil {
-		err = c.Status( fiber.StatusUnauthorized ).JSON( fiber.Map{ "error": "not authenticated" } )
+		err = c.Status( fiber.StatusUnauthorized ).JSON( apidoc.ErrorBody( fiber.StatusUnauthorized , "not authenticated" , apidoc.CodeNotAuthenticated ) )
 		return
 	}
 	err = c.Next()
@@ -287,11 +296,11 @@ func ( guard *Guard ) RequireLogin( c fiber.Ctx ) ( err error ) {
 func ( guard *Guard ) RequireAdmin( c fiber.Ctx ) ( err error ) {
 	actor := ActorFrom( c )
 	if actor == nil {
-		err = c.Status( fiber.StatusUnauthorized ).JSON( fiber.Map{ "error": "not authenticated" } )
+		err = c.Status( fiber.StatusUnauthorized ).JSON( apidoc.ErrorBody( fiber.StatusUnauthorized , "not authenticated" , apidoc.CodeNotAuthenticated ) )
 		return
 	}
 	if actor.IsAdmin() == false {
-		err = c.Status( fiber.StatusForbidden ).JSON( fiber.Map{ "error": "forbidden" } )
+		err = c.Status( fiber.StatusForbidden ).JSON( apidoc.ErrorBody( fiber.StatusForbidden , "forbidden" , apidoc.CodeNotAdmin ) )
 		return
 	}
 	err = c.Next()
@@ -300,35 +309,99 @@ func ( guard *Guard ) RequireAdmin( c fiber.Ctx ) ( err error ) {
 
 // RequireSession refuses a request that authenticated with an API key, even a
 // correctly scoped one. It guards what a key must not reach (see routes.go):
-// minting, renaming and revoking API keys, your own password, PIN and
+// managing your own API keys (making, renaming, expiring, revoking, and the
+// Sign-in links and Make keys switches), your own password, PIN and
 // two-factor, other people's files, and the owner's screens.
 //
 // Accounts and ways in are not on that list. An admin key may create and
-// delete accounts, change roles and hand out login links and invite links.
-// No key makes its own account a login link here (E2EEDB leaves out the
-// template's may_sign_in switch: a session reads the keyring), and no key
-// reissues one (reissueLogin is session-only). What keeps
-// revoking a leaked key meaningful is that every link records the key that
-// made it, and revoking or deleting the key voids those still usable and ends
-// every session one of its login links signed in (models.VoidLinksMintedByKeyTx).
-// Disabling or demoting the key's account does the same for all its keys.
-// What it does not undo is anything such a session did meanwhile, or the
-// accounts made through an invite link it handed out: those show in the
-// activity log and the user list.
+// delete accounts, change roles and expiry, and hand out login links and
+// invite links. No key makes its own account a login link here (E2EEDB leaves
+// out the template's may_sign_in switch: a session reads the keyring), and no
+// key reissues one (reissueLogin is session-only).
 //
-// Keys themselves stay browser-only: a key that could mint a key would leave
-// a successor behind with nothing to tie it to the one revoked.
+// What keeps revoking a leaked key meaningful is that every link records the
+// key that made it, and revoking or deleting the key voids those still usable
+// and ends every session one of its login links signed in
+// (models.VoidLinksMintedByKeyTx). Disabling or demoting the key's account
+// does the same for all its keys. What it does not undo is anything such a
+// session did meanwhile, or the accounts made through an invite link it handed
+// out: those show in the activity log and the user list.
+//
+// A key may make keys only one way, with lineage. The owner switches
+// MayMintKeys on, from a session, on one of the owner's own admin-role keys;
+// that key may then make keys for other accounts
+// (POST /api/admin/users/{user_id}/keys), never the owner's, each capped at
+// its account's role and recording the key that made it
+// (models.APIKey.MintedByKey). A minted key never gets MayMintKeys or
+// MaySignIn, so it cannot mint or turn into a session in turn. Every other
+// door to minting stays browser-only.
+//
+// What keeps revoking a leaked key meaningful is that everything it made
+// records it. Revoking or deleting the key voids its login links still
+// usable, ends every session one of them signed in, switches off its invite
+// links, and revokes every key it minted, down the whole chain
+// (models.VoidLinksMintedByKeyTx). Disabling or demoting the key's account
+// does the same for all its keys. What it does not undo is anything those
+// did meanwhile, or the accounts made through an invite link it handed out:
+// those show in the activity log and the user list.
 func ( guard *Guard ) RequireSession( c fiber.Ctx ) ( err error ) {
 	actor := ActorFrom( c )
 	if actor == nil {
-		err = c.Status( fiber.StatusUnauthorized ).JSON( fiber.Map{ "error": "not authenticated" } )
+		err = c.Status( fiber.StatusUnauthorized ).JSON( apidoc.ErrorBody( fiber.StatusUnauthorized , "not authenticated" , apidoc.CodeNotAuthenticated ) )
 		return
 	}
 	if actor.ViaAPIKey() {
-		err = c.Status( fiber.StatusForbidden ).JSON( fiber.Map{ "error": "this endpoint requires a signed-in session, not an API key" } )
+		err = c.Status( fiber.StatusForbidden ).JSON( apidoc.ErrorBody( fiber.StatusForbidden , "this endpoint requires a signed-in session, not an API key" , apidoc.CodeSessionOnly ) )
 		return
 	}
 	err = c.Next()
+	return
+}
+
+// ViewerMayCall is what a viewer may send besides reads (portal contract v2,
+// role viewer): signing out, ending its own sessions, and cancelling its own
+// login link. Everything else that is not GET, HEAD or OPTIONS answers 403 view_only
+// (ViewOnly). path may be a real path or a route's template; both match.
+func ViewerMayCall( method string , path string ) ( ok bool ) {
+	switch {
+	case method == fiber.MethodGet || method == fiber.MethodHead || method == fiber.MethodOptions:
+		ok = true
+	case method != fiber.MethodPost:
+	case path == "/api/logout" || path == "/api/account/login-link/cancel":
+		ok = true
+	case path == "/api/account/sessions/revoke-others":
+		ok = true
+	// A key rotating its own secret takes the old one away: a viewer key
+	// keeps itself current like any other (portal contract v3).
+	case path == "/api/keys/self/rotate":
+		ok = true
+	case strings.HasPrefix( path , "/api/account/sessions/" ) && strings.HasSuffix( path , "/revoke" ):
+		ok = true
+	}
+	return
+}
+
+// signingIn is true for the public sign-in routes. A viewer's browser posting
+// to one is not acting as the viewer, it is becoming someone (possibly
+// someone else), so the view-only rule does not apply there.
+func signingIn( path string ) ( result bool ) {
+	result = path == "/api/login" || strings.HasPrefix( path , "/api/login/" ) || strings.HasPrefix( path , "/api/join/" )
+	return
+}
+
+// ViewOnly is the viewer role's one guard, in front of every route: a
+// viewer's session or key may read, and may send only what ViewerMayCall
+// lets through. Anything else answers 403 {"error":"view_only","code":"view_only"}, whatever
+// the route, so a route an app adds later is covered without remembering to.
+// /mcp is let through and holds each tool to the same rule (server/mcp).
+func ( guard *Guard ) ViewOnly( c fiber.Ctx ) ( err error ) {
+	actor := ActorFrom( c )
+	path := c.Path()
+	if actor == nil || actor.Role != models.RoleViewer || path == "/mcp" || signingIn( path ) || ViewerMayCall( c.Method() , path ) {
+		err = c.Next()
+		return
+	}
+	err = c.Status( fiber.StatusForbidden ).JSON( apidoc.ErrorBody( fiber.StatusForbidden , "view_only" , apidoc.CodeViewOnly ) )
 	return
 }
 
@@ -341,11 +414,11 @@ func ( guard *Guard ) RequireAPIKey( c fiber.Ctx ) ( err error ) {
 	actor := ActorFrom( c )
 	if actor == nil {
 		c.Set( fiber.HeaderWWWAuthenticate , "Bearer" )
-		err = c.Status( fiber.StatusUnauthorized ).JSON( fiber.Map{ "error": "not authenticated" } )
+		err = c.Status( fiber.StatusUnauthorized ).JSON( apidoc.ErrorBody( fiber.StatusUnauthorized , "not authenticated" , apidoc.CodeNotAuthenticated ) )
 		return
 	}
 	if actor.ViaAPIKey() == false {
-		err = c.Status( fiber.StatusForbidden ).JSON( fiber.Map{ "error": "this endpoint requires an API key, not a signed-in session" } )
+		err = c.Status( fiber.StatusForbidden ).JSON( apidoc.ErrorBody( fiber.StatusForbidden , "this endpoint requires an API key, not a signed-in session" , apidoc.CodeForbidden ) )
 		return
 	}
 	err = c.Next()
@@ -369,7 +442,7 @@ func ( guard *Guard ) RequireOwner( c fiber.Ctx ) ( err error ) {
 		allowed = owner_err == nil && owner_id != 0 && actor.User.ID == owner_id
 	}
 	if allowed == false {
-		err = c.Status( fiber.StatusNotFound ).JSON( fiber.Map{ "error": "not_found" } )
+		err = c.Status( fiber.StatusNotFound ).JSON( apidoc.ErrorBody( fiber.StatusNotFound , "not_found" , apidoc.CodeNotFound ) )
 		return
 	}
 	err = c.Next()
@@ -402,6 +475,7 @@ func LogActor( actor *Actor ) ( result *logs.Actor ) {
 	}
 	if actor.APIKey != nil {
 		result.KeyID = actor.APIKey.ID
+		result.KeyName = actor.APIKey.Name
 	}
 	return
 }

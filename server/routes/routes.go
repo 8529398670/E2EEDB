@@ -45,6 +45,11 @@ type Handlers struct {
 	Codes *models.AttemptGuard[ uint64 ]
 	// Version is reported to MCP clients as serverInfo.version.
 	Version string
+	// Skill and SkillCommit are the webserver skill and its commit this app
+	// was scaffolded from (.skill-origin.yaml, stamped at build time), for
+	// /api/me. Empty when the build had no such file.
+	Skill       string
+	SkillCommit string
 	// Logs is the activity log (server/logs), set by main.go after New. Nil
 	// or switched off, nothing is logged and its routes answer 404
 	// (RequireLogs).
@@ -61,6 +66,8 @@ type Handlers struct {
 	// Docs is the end-to-end encrypted document store, set by main.go. See
 	// docs.go.
 	Docs *docstore.Store
+	// APIDoc is config/api.md, set by main.go: the /docs/api page reads it.
+	APIDoc []byte
 
 	uiEventBudget eventBudget
 	readiness     readiness
@@ -115,21 +122,27 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 	// every route below. See maintenance.go.
 	app.Use( handlers.Maintenance )
 
+	// A viewer reads and changes nothing: one rule for every route, so a
+	// route added later cannot forget it (security.ViewOnly).
+	app.Use( handlers.Guard.ViewOnly )
+
 	// The pages a login link and an invite link open. Opening one only shows
 	// a page; the link is spent by the POST that page sends when the person
 	// confirms. See auth.go and join.go.
 	app.Get( "/login/*" , handlers.ShowLoginPage )
-	// A link to one document, /docs/<collection>/<id>: the ordinary app
+	// /docs/api and /docs/mcp are the readable API and MCP references, for an
+	// app with no app.repo to link to (api_docs_md.go). Any other
+	// /docs/<collection>/<id> is a link to one document: the ordinary app
 	// page, which reads the path and opens it (static/js/docs.js). Only
 	// names, never the key, so it is safe to paste anywhere.
-	app.Get( "/docs/*" , handlers.Static.ServeIndex )
+	app.Get( "/docs/*" , handlers.showDocsPath )
 
 
 	handlers.mountDeclared( app )
 
 	// Any other /api/ path is a JSON 404, not a static page.
 	app.Get( "/api/*" , func( c fiber.Ctx ) ( err error ) {
-		err = c.Status( fiber.StatusNotFound ).JSON( fiber.Map{ "error": "not found" } )
+		err = apidoc.Refuse( c , fiber.StatusNotFound , "not found" , "" )
 		return
 	} )
 
@@ -161,12 +174,12 @@ func ( handlers *Handlers ) cfg() ( cfg *config.Config ) {
 // notFound keeps an error body the shape every refusal has, so the frontend
 // has one shape to handle and no guard accidentally leaks internal detail.
 func notFound( c fiber.Ctx , message string ) ( err error ) {
-	err = c.Status( fiber.StatusNotFound ).JSON( fiber.Map{ "error": message } )
+	err = apidoc.Refuse( c , fiber.StatusNotFound , message , "" )
 	return
 }
 
 func forbidden( c fiber.Ctx , message string ) ( err error ) {
-	err = c.Status( fiber.StatusForbidden ).JSON( fiber.Map{ "error": message } )
+	err = apidoc.Refuse( c , fiber.StatusForbidden , message , "" )
 	return
 }
 
@@ -184,9 +197,9 @@ func restoreRefusal( cause error ) ( refused *refusal ) {
 	case errors.Is( cause , models.ErrAPIKeyLimit ):
 		refused = refuse( fiber.StatusConflict , "its owner already has the maximum number of live API keys" )
 	case errors.Is( cause , models.ErrOwnerProtected ):
-		refused = refuse( fiber.StatusForbidden , "nobody can restore the owner account's keys" )
+		refused = refuse( fiber.StatusForbidden , "nobody can restore the owner account's keys" ).coded( apidoc.CodeOwnerProtected )
 	case errors.Is( cause , models.ErrOwnerRequired ):
-		refused = refuse( fiber.StatusForbidden , "only the owner can restore an admin account's keys" )
+		refused = refuse( fiber.StatusForbidden , "only the owner can restore an admin account's keys" ).coded( apidoc.CodeOwnerRequired )
 	default:
 		refused = internalFailure( cause )
 	}

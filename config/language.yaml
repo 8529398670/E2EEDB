@@ -15,6 +15,9 @@
 app:
   title: "E2EEDB"
   tagline: "Sign in with a login link."
+  # Shown to an account with the viewer role, above every screen.
+  view_only_badge: "View only"
+  view_only_body: "You can look at everything here, but not change anything."
 
 # The sidebar, one entry per signed-in screen. menu labels the header's
 # button that opens/collapses it.
@@ -356,9 +359,12 @@ theme:
   color_nested: "Card inside a card"
   color_chrome: "Navbar and sidebar"
   color_border: "Borders"
+  color_row_odd: "Table rows"
+  color_row_even: "Table rows, every other one"
   color_link: "Links"
   color_nav_link: "Sidebar links"
   color_accent_fg: "Button text"
+  color_accent_text: "Outline button"
   color_second_text: "Headings"
   color_second_fg: "Current sidebar item text"
   color_info: "Info box"
@@ -400,9 +406,13 @@ theme:
   check_text_info: "Text in an info box"
   check_link: "Links"
   check_button: "Button text"
+  check_outline_primary: "Outline button on a card"
   check_heading: "Headings"
   check_active_nav: "The current sidebar item"
   check_sidebar_link: "Sidebar links"
+  check_row_odd: "Text in a table row"
+  check_row_even: "Text in every other table row"
+  check_link_row: "Links in every other table row"
   preview_nav: "Here"
   preview_nav_other: "Elsewhere"
   preview_card: "A card"
@@ -410,6 +420,8 @@ theme:
   preview_text: "Some text and"
   preview_link: "a link"
   preview_info: "An info box"
+  # {n} counts the rows.
+  preview_row: "Table row {n}"
   preview_button: "Button"
   preset_default: "Default"
   preset_ocean: "Ocean"
@@ -558,6 +570,7 @@ admin:
   new_name_placeholder: "Their name"
   new_role_label: "Role"
   role_user: "user"
+  role_viewer: "viewer"
   role_admin: "admin"
   create_button: "Create login link"
   link_notice: "{summary}. Send it now: it is shown once and cannot be recovered, and any earlier link for this person has stopped working."
@@ -569,7 +582,11 @@ admin:
   table_actions: "Actions"
   status_active: "active"
   status_disabled: "disabled"
+  status_expired: "expired"
+  # {date} is when the account stops working.
+  expires_note: "Account expires {date}"
   two_factor_badge: "2FA"
+  service_badge: "Service"
   reissue_button: "New link"
   # The New link dialog: its heading, and the line under the choices.
   reissue_heading: "New login link for {name}"
@@ -582,11 +599,12 @@ admin:
   reset_two_factor_button: "Reset 2FA"
   # {name} is replaced with the account's display name.
   reset_two_factor_confirm: "Turn off two-factor sign-in for {name}? Do this only if you are sure it is them asking."
-  make_admin_button: "Make admin"
-  make_user_button: "Make user"
   make_admin_confirm: "Make {name} an admin? They can then manage accounts. This signs them out everywhere and stops their login link, so send them a new link."
   make_user_confirm: "Take admin rights from {name}? It applies at once. Their admin API keys drop to user level."
   role_changed_toast: "{name} is now: {role}"
+  # The Role column's picker, and the question before a change.
+  role_picker_label: "Role of {name}"
+  make_viewer_confirm: "Make {name} a viewer? They can then look at everything they could before, but change nothing. It applies at once."
   disable_button: "Disable"
   # {name} is replaced with the account's display name. Empty this string to
   # stop asking for confirmation before disabling.
@@ -617,13 +635,14 @@ api_keys:
   name_placeholder: "Bot-1"
   role_label: "Permission"
   role_user: "user"
+  role_viewer: "viewer (reads only)"
   role_admin: "admin (can manage accounts)"
   # Under the description, with a link to the API reference: api.json in
   # app.repo, or this server's own copy.
   spec_text: "What a key can call:"
   spec_link: "API reference (api.json)"
-  # Beside it when app.repo is set: the same reference as tables, config/api.md,
-  # which the repository's site shows as a readable page.
+  # Beside it: the same reference as tables, config/api.md, on the repository's
+  # site when app.repo is set, else on this server's /docs/api page.
   doc_link: "readable version (api.md)"
   days_label: "Expires in (days)"
   days_placeholder: "leave blank for the default, 0 for never"
@@ -659,6 +678,17 @@ api_keys:
   # Followed by when, as in "Created 3 days ago".
   created: "Created"
 
+# The readable API and MCP references (static/api_docs.html,
+# static/js/api_docs.js): /docs/api and /docs/mcp, linked from the API keys
+# and MCP cards when app.repo is not set. (E2EEDB's Documents screen owns the
+# docs: section, so this one is api_docs:.)
+api_docs:
+  api_title: "API reference"
+  mcp_title: "MCP tools"
+  back: "Back to Account"
+  loading: "Loading..."
+  failed: "The reference could not be loaded. Sign in, then try again."
+
 # The About screen (static/js/about.js), in the menu while app.show_about is on.
 about:
   heading: "About"
@@ -666,6 +696,23 @@ about:
   source: "Source"
   api_reference: "API reference"
   api_link: "api.json"
+portal:
+  heading: "ProjectPortal"
+  description: "Connect ProjectPortal through an account of its own, never yours. Its key may make keys for the accounts it runs. It signs nobody in, except you when you switch that on below. Only you can change that account or cut it off."
+  name_label: "Account name"
+  days_label: "Key lifetime (days)"
+  connect_button: "Connect"
+  paste_hint: "Paste it into ProjectPortal: Catalog → this app → Admin key"
+  status_heading: "Its keys"
+  none: "Not connected."
+  expires: "Expires {date}"
+  never_expires: "Never expires"
+  disconnect_button: "Disconnect"
+  disconnect_confirm: "Disconnect ProjectPortal? Its keys stop working now, and so does every key and login link they made."
+  owner_sign_in_label: "Sign me in from ProjectPortal"
+  owner_sign_in_help: "Lets ProjectPortal's account make one-time, 15-minute login links for you, the owner, so Join and Open there sign you in here as yourself. Anyone who takes over ProjectPortal gets the same way in. Two-factor sign-in still asks for your code."
+  owner_sign_in_on: "ProjectPortal can sign you in."
+  owner_sign_in_off: "ProjectPortal can no longer sign you in."
 admin_keys:
   heading: "All API keys"
   description: "Every key in this app and who owns it. Revoke or delete one to cut off whatever is using it, right away."
@@ -743,6 +790,7 @@ logs:
   table_ip: "IP"
   anonymous: "signed out"
   via_key: "(API key)"
+  via_named_key: "· key {name}"
 
 # The Jobs screen (owner only; static/js/jobs.js). A job you add can have a
 # name here, as job_<name> with dashes as underscores; one without shows its

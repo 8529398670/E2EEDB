@@ -42,7 +42,7 @@ type Theme struct {
 	Second     string            `json:"second" jsonschema_description:"Says where you are: active nav item, headings, info."`
 	Background string            `json:"background,omitempty" jsonschema_description:"The page. Left out: the mode's own."`
 	Surface    string            `json:"surface,omitempty" jsonschema_description:"Cards. Left out: the mode's own."`
-	Overrides  map[string]string `json:"overrides,omitempty" jsonschema_description:"Worked-out colors replaced by name: text, accent, accentFg, second, secondFg, secondText, link, navLink, background, surface, nested, chrome, info, infoBorder, border, and for each button variant V (Secondary, Success, Danger, Warning, Info, Light, Dark) btnV, btnVFg and btnVText. Leaving one out puts the readable color back."`
+	Overrides  map[string]string `json:"overrides,omitempty" jsonschema_description:"Worked-out colors replaced by name: text, accent, accentFg, accentText, second, secondFg, secondText, link, navLink, background, surface, nested, chrome, info, infoBorder, border, rowOdd and rowEven (alternating table rows), and for each button variant V (Secondary, Success, Danger, Warning, Info, Light, Dark) btnV, btnVFg and btnVText. Leaving one out puts the readable color back."`
 	Button     *ThemeButton      `json:"button,omitempty" jsonschema_description:"How the theme's buttons look. A choice left out is the default (rounded, normal, raised, normal)."`
 	// The colors kept for the mode not in use (Theme.setMode in theme.js): a
 	// light theme's Dark, a dark theme's Light. Switching mode swaps them in.
@@ -61,7 +61,7 @@ type ThemeColors struct {
 	Second     string            `json:"second" jsonschema_description:"Says where you are: active nav item, headings, info."`
 	Background string            `json:"background,omitempty" jsonschema_description:"The page. Left out: the mode's own."`
 	Surface    string            `json:"surface,omitempty" jsonschema_description:"Cards. Left out: the mode's own."`
-	Overrides  map[string]string `json:"overrides,omitempty" jsonschema_description:"Worked-out colors replaced by name: text, accent, accentFg, second, secondFg, secondText, link, navLink, background, surface, nested, chrome, info, infoBorder, border, and for each button variant V (Secondary, Success, Danger, Warning, Info, Light, Dark) btnV, btnVFg and btnVText. Leaving one out puts the readable color back."`
+	Overrides  map[string]string `json:"overrides,omitempty" jsonschema_description:"Worked-out colors replaced by name: text, accent, accentFg, accentText, second, secondFg, secondText, link, navLink, background, surface, nested, chrome, info, infoBorder, border, rowOdd and rowEven (alternating table rows), and for each button variant V (Secondary, Success, Danger, Warning, Info, Light, Dark) btnV, btnVFg and btnVText. Leaving one out puts the readable color back."`
 }
 
 // ThemeButton is how a theme's buttons look; each choice is one of
@@ -78,9 +78,10 @@ var (
 	themeColor = regexp.MustCompile( `^#[0-9a-f]{6}$` )
 	// The fields of Theme.colors() in theme.js that an override may replace.
 	ThemeOverrideFields = map[string]bool{
-		"text": true , "accent": true , "accentFg": true , "second": true , "secondFg": true ,
+		"text": true , "accent": true , "accentFg": true , "accentText": true , "second": true , "secondFg": true ,
 		"secondText": true , "link": true , "navLink": true , "background": true , "surface": true ,
 		"nested": true , "chrome": true , "info": true , "infoBorder": true , "border": true ,
+		"rowOdd": true , "rowEven": true ,
 	}
 	// Theme.buttonChoices in theme.js.
 	ThemeButtonChoices = map[string]map[string]bool{
@@ -214,6 +215,19 @@ func ThemeDefaults( store *db.Store ) ( themes []Theme , err error ) {
 	return
 }
 
+// ErrThemesFull: SetUserThemeAs would add a theme to a list already at MaxThemes.
+var ErrThemesFull = fmt.Errorf( "the account already has %d themes, the most it can have" , MaxThemes )
+
+// themeDefaultsTx is ThemeDefaults inside the caller's transaction.
+func themeDefaultsTx( tx *db.Tx ) ( themes []Theme , err error ) {
+	err = tx.Get( db.BucketMeta , []byte( metaThemeDefaultsKey ) , &themes )
+	if errors.Is( err , db.ErrNotFound ) {
+		themes = nil
+		err = nil
+	}
+	return
+}
+
 // SetThemeDefaults replaces the admin's list. nil goes back to the built-in
 // themes.
 func SetThemeDefaults( store *db.Store , themes []Theme ) ( err error ) {
@@ -261,5 +275,53 @@ func SetUserThemeID( store *db.Store , user_id uint64 , theme_id string ) ( err 
 			item.( *User ).ThemeID = theme_id
 			return
 		} )
+	return
+}
+
+// SetUserThemeAs is an admin (ProjectPortal's shared theme, portal contract
+// capability user_theme) putting one theme on someone's account and making it
+// their pick. It starts from the list they see today -- their own, else the
+// admin's defaults, else the built-in themes -- replaces the theme with the
+// same id or adds it at the end, and saves that as their own list. The
+// built-in themes are not known here (they live in theme.js), so for an
+// account that followed them the saved list is the one theme: E2EEDB left out
+// the upgrade that lets the browser add the built-in ones to a saved list
+// (the theme-built-ins-seen upgrade). Held to mayActOnTx; a missing account is
+// db.ErrNotFound, a full list ErrThemesFull, and a bad theme CleanThemes' error.
+func SetUserThemeAs( store *db.Store , actor_id uint64 , user_id uint64 , theme Theme ) ( theme_id string , err error ) {
+	cleaned , err := CleanThemes( []Theme{ theme } )
+	if err != nil { return }
+	theme = cleaned[ 0 ]
+	err = store.Write( func( tx *db.Tx ) ( tx_err error ) {
+		key := encryption.Uint64ToBytes( user_id )
+		user := &User{}
+		if tx_err = tx.Get( db.BucketUsers , key , user ); tx_err != nil { return }
+		if tx_err = mayActOnTx( tx , actor_id , user ); tx_err != nil { return }
+		list := user.Themes
+		if list == nil {
+			if list , tx_err = themeDefaultsTx( tx ); tx_err != nil { return }
+		}
+		merged := make( []Theme , 0 , len( list ) + 1 )
+		replaced := false
+		for _ , each := range list {
+			if each.ID == theme.ID {
+				each = theme
+				replaced = true
+			}
+			merged = append( merged , each )
+		}
+		if replaced == false {
+			if len( merged ) >= MaxThemes {
+				tx_err = ErrThemesFull
+				return
+			}
+			merged = append( merged , theme )
+		}
+		user.Themes = merged
+		user.ThemeID = theme.ID
+		tx_err = tx.Put( db.BucketUsers , key , user )
+		return
+	} )
+	if err == nil { theme_id = theme.ID }
 	return
 }

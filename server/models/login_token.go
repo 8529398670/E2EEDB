@@ -288,6 +288,10 @@ func IssueLoginLink( store *db.Store , user_id uint64 , options LoginLinkOptions
 		target := &User{}
 		if tx_err = tx.Get( db.BucketUsers , encryption.Uint64ToBytes( user_id ) , target ); tx_err != nil { return }
 		if tx_err = mayActOnTx( tx , options.ActorID , target ); tx_err != nil { return }
+		if target.IsService() {
+			tx_err = ErrServiceAccount
+			return
+		}
 		if _ , tx_err = deletePendingLoginTokens( tx , user_id ); tx_err != nil { return }
 		tx_err = tx.Put( db.BucketLoginTokens , []byte( token_id ) , token )
 		return
@@ -416,11 +420,13 @@ func deletePendingLoginTokens( tx *db.Tx , user_id uint64 ) ( removed int , err 
 // (the one revoking or deleting the key), every login link the key made that
 // could still sign someone in is deleted, every browser session one of those
 // links signed in is ended, along with a sign-in still waiting on its
-// two-factor code, and every invite link it made is switched off. Restoring a
-// deleted key brings none of them back.
+// two-factor code, and every invite link it made is switched off. Every API
+// key it made (APIKey.MintedByKey) is revoked too, and the same is done for
+// each of those, down the whole chain. Restoring a deleted key brings none of
+// them back.
 //
-// Every API key made through this key (APIKey.MintedByKey), directly or by a
-// session it signed in, is revoked the same way, down the chain.
+// Keys made through it by a session it signed in count too (KeyLineageLive
+// already refuses all of them; this makes the API keys list say so).
 //
 // Sessions made through an invite link the key made stay: those are the
 // accounts of the people who joined, not a way into an existing one.
@@ -447,29 +453,9 @@ func VoidLinksMintedByKeyTx( tx *db.Tx , key_id string ) ( voided int , err erro
 		} )
 	voided += waiting
 	if err != nil { return }
-	// Keys made through this one (APIKey.MintedByKey) are revoked too, and
-	// what they made in turn. KeyLineageLive already refuses all of it; this
-	// makes the API keys list say so.
-	children := []*APIKey{}
-	err = tx.ForEach( db.BucketAPIKeys ,
-		func() any { return &APIKey{} } ,
-		func( key []byte , item any ) bool {
-			if child := item.( *APIKey ); child.MintedByKey == key_id && child.ID != key_id {
-				children = append( children , child )
-			}
-			return true
-		} )
-	if err != nil { return }
-	for _ , child := range children {
-		if child.RevokedAt == nil {
-			now := time.Now().UTC()
-			child.RevokedAt = &now
-			if err = tx.Put( db.BucketAPIKeys , []byte( child.ID ) , child ); err != nil { return }
-		}
-		more , child_err := VoidLinksMintedByKeyTx( tx , child.ID )
-		voided += 1 + more
-		if child_err != nil { return voided , child_err }
-	}
+	// And the keys it made, with what each of those made, down the chain.
+	minted , err := revokeKeysMintedByTx( tx , key_id )
+	voided += minted
 	return
 }
 

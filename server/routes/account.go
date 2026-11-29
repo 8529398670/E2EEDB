@@ -2,6 +2,7 @@ package routes
 
 import (
 	errors "errors"
+	time "time"
 
 	fiber "github.com/gofiber/fiber/v3"
 
@@ -17,33 +18,55 @@ type meReply struct {
 	Authenticated      bool                  `json:"authenticated"`
 	ID                 uint64                `json:"id"`
 	DisplayName        string                `json:"display_name"`
-	Role               string                `json:"role" jsonschema_description:"The effective role: never higher than an API key's own."`
-	AccountRole        string                `json:"account_role"`
+	Role               string                `json:"role" jsonschema:"enum=admin,enum=user,enum=viewer" jsonschema_description:"The effective role: never higher than an API key's own. A viewer may read, and change nothing."`
+	AccountRole        string                `json:"account_role" jsonschema:"enum=admin,enum=user,enum=viewer"`
+	Contract           int                   `json:"contract" jsonschema_description:"Which version of the portal contract this app speaks: the Portal contract section of the webserver skills' SKILL.md."`
+	Capabilities       []string              `json:"capabilities" jsonschema_description:"The optional parts of that contract this app has on now: viewer_role, account_expiry, key_minting, invite_links, service_accounts, key_grants, error_codes, key_rotation, admin_sessions, owner_sign_in, user_theme."`
+	MayMintKeys        bool                  `json:"may_mint_keys,omitempty" jsonschema_description:"API keys only: whether this key may make keys for other accounts." jsonschema_extras:"x-feature=api_keys"`
 	IsOwner            bool                  `json:"is_owner"`
-	Maintenance        string                `json:"maintenance" jsonschema:"enum=none,enum=read_only,enum=full"`
-	TwoFactor          bool                  `json:"two_factor"`
-	TwoFactorEnabled   bool                  `json:"two_factor_enabled"`
+	Owner              bool                  `json:"owner" jsonschema_description:"Whether this is the owner's account: the same as is_owner, under portal contract v3's name."`
+	Kind               string                `json:"kind" jsonschema:"enum=person,enum=service" jsonschema_description:"person, or service for an account that only has API keys and is never signed into (ProjectPortal's own)."`
+	Maintenance        string                `json:"maintenance" jsonschema:"enum=none,enum=read_only,enum=full" jsonschema_extras:"x-feature=maintenance"`
+	TwoFactor          bool                  `json:"two_factor" jsonschema_extras:"x-feature=two_factor"`
+	TwoFactorEnabled   bool                  `json:"two_factor_enabled" jsonschema_extras:"x-feature=two_factor"`
 	Auth               string                `json:"auth"`
-	APIKeysEnabled     bool                  `json:"api_keys_enabled"`
-	LogsEnabled        bool                  `json:"logs_enabled"`
-	LogsUIClicks       bool                  `json:"logs_ui_clicks"`
+	APIKeysEnabled     bool                  `json:"api_keys_enabled" jsonschema_extras:"x-feature=api_keys"`
+	LogsEnabled        bool                  `json:"logs_enabled" jsonschema_extras:"x-feature=logs"`
+	LogsUIClicks       bool                  `json:"logs_ui_clicks" jsonschema_extras:"x-feature=logs"`
 	CSRFToken          string                `json:"csrf_token,omitempty" jsonschema_description:"Browser sessions only."`
-	APIKeyID           string                `json:"api_key_id,omitempty" jsonschema_description:"API keys only."`
-	APIKeyName         string                `json:"api_key_name,omitempty" jsonschema_description:"API keys only."`
+	APIKeyID           string                `json:"api_key_id,omitempty" jsonschema_description:"API keys only." jsonschema_extras:"x-feature=api_keys"`
+	APIKeyName         string                `json:"api_key_name,omitempty" jsonschema_description:"API keys only." jsonschema_extras:"x-feature=api_keys"`
+	Key                meKey                 `json:"key,omitzero" jsonschema_description:"API keys only: what this key may do." jsonschema_extras:"x-feature=api_keys"`
 	Version            string                `json:"version" jsonschema_description:"The running build. dev when none was stamped."`
+	Skill              string                `json:"skill,omitempty" jsonschema_description:"The webserver skill this app was scaffolded from (go-webserver or python-webserver), from its .skill-origin.yaml. Absent when that is not known."`
+	SkillCommit        string                `json:"skill_commit,omitempty" jsonschema_description:"The skill's commit this app was scaffolded from or last upgraded to, from its .skill-origin.yaml. Absent when that is not known."`
 	Announcement       string                `json:"announcement" jsonschema_description:"server.announcement. Empty when there is none."`
 	Repo               string                `json:"repo" jsonschema_description:"app.repo without a trailing / or .git: where the source lives. Empty when it is not set."`
 	Description        string                `json:"description" jsonschema_description:"app.description. Empty when there is none."`
-	ShowAbout          bool                  `json:"show_about" jsonschema_description:"app.show_about: whether the menu has About."`
-	OpenapiURL         string                `json:"openapi_url" jsonschema_description:"Where to read this API's reference: config/api.json in app.repo, or /api/api.json when there is no repo."`
-	Shortcuts          map[string]string     `json:"shortcuts" jsonschema_description:"The keyboard shortcuts you changed, by action. Mod is Cmd on a Mac and Ctrl elsewhere."`
-	Themes             []models.Theme        `json:"themes" jsonschema:"nullable" jsonschema_description:"Your themes (see the Theme schema): your own list, else the app's defaults, else null for the built-in ones."`
-	ThemesCustom       bool                  `json:"themes_custom" jsonschema_description:"Whether you have your own list rather than following the defaults."`
-	ThemeID            string                `json:"theme_id" jsonschema_description:"The theme you use. Empty: the first."`
+	ShowAbout          bool                  `json:"show_about" jsonschema_description:"app.show_about: whether the menu has About." jsonschema_extras:"x-feature=about"`
+	OpenapiURL         string                `json:"openapi_url" jsonschema_description:"Where to read this API's reference: config/api.json in app.repo, or /api/api.json when there is no repo." jsonschema_extras:"x-feature=openapi"`
+	APIDocURL          string                `json:"api_doc_url" jsonschema_description:"Where to read the API reference as a page for people: config/api.md in app.repo, or /docs/api when there is no repo." jsonschema_extras:"x-feature=openapi"`
+	Shortcuts          map[string]string     `json:"shortcuts" jsonschema_description:"The keyboard shortcuts you changed, by action. Mod is Cmd on a Mac and Ctrl elsewhere." jsonschema_extras:"x-feature=shortcuts"`
+	Themes             []models.Theme        `json:"themes" jsonschema:"nullable" jsonschema_description:"Your themes (see the Theme schema): your own list, else the app's defaults, else null for the built-in ones." jsonschema_extras:"x-feature=appearance"`
+	ThemesCustom       bool                  `json:"themes_custom" jsonschema_description:"Whether you have your own list rather than following the defaults." jsonschema_extras:"x-feature=appearance"`
+	ThemeID            string                `json:"theme_id" jsonschema_description:"The theme you use. Empty: the first." jsonschema_extras:"x-feature=appearance"`
 	LoginLink          *models.LoginLinkInfo `json:"login_link" jsonschema_description:"Your own live login link, or null."`
 }
 
 func ( meReply ) APIName() ( name string ) { name = "Me"; return }
+
+// meKey is what /api/me says about the calling key, so an outside tool knows
+// before it clicks whether the key can make keys, and when it stops working.
+type meKey struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Role        string    `json:"role" jsonschema:"enum=admin,enum=user,enum=viewer" jsonschema_description:"The key's own role. The role it acts with is the lower of this and the account's."`
+	MayMintKeys bool      `json:"may_mint_keys" jsonschema_description:"Whether this key may make keys for other accounts."`
+	MaySignIn   bool      `json:"may_sign_in" jsonschema_description:"Whether this key may make a login link for its own account."`
+	ExpiresAt   time.Time `json:"expires_at,omitzero" jsonschema_description:"When the key stops working. Absent when it never does."`
+}
+
+func ( meKey ) APIName() ( name string ) { name = "MeKey"; return }
 
 // getMe is the frontend's first call on every page load: it answers "who am
 // I, what may I do, and what CSRF token do I echo back". Handing the token
@@ -82,15 +105,22 @@ func ( handlers *Handlers ) getMe( c fiber.Ctx , in *apidoc.None ) ( reply *meRe
 		DisplayName:        user.DisplayName,
 		Role:               actor.Role,
 		AccountRole:        user.Role,
+		Contract:           portalContract,
+		Capabilities:       handlers.capabilities(),
 		IsOwner:            user.ID == owner_id,
+		Owner:              user.ID == owner_id,
+		Kind:               user.KindOrPerson(),
 		LoginLink:          login_link,
 		Maintenance:        cfg.MaintenanceMode(),
 		Version:            handlers.Version,
+		Skill:              handlers.Skill,
+		SkillCommit:        handlers.SkillCommit,
 		Announcement:       cfg.Announcement,
 		Repo:               cfg.Repo,
 		Description:        cfg.Description,
 		ShowAbout:          cfg.ShowAbout,
 		OpenapiURL:         handlers.openAPIURL(),
+		APIDocURL:          handlers.apiDocURL(),
 		Shortcuts:          myShortcuts( user ),
 		Themes:             themes,
 		ThemesCustom:       themes_custom,
@@ -112,7 +142,38 @@ func ( handlers *Handlers ) getMe( c fiber.Ctx , in *apidoc.None ) ( reply *meRe
 	if actor.APIKey != nil {
 		reply.APIKeyID = actor.APIKey.ID
 		reply.APIKeyName = actor.APIKey.Name
+		reply.MayMintKeys = actor.APIKey.MayMintKeys
+		reply.Key = meKey{ ID: actor.APIKey.ID , Name: actor.APIKey.Name , Role: actor.APIKey.Role , MayMintKeys: actor.APIKey.MayMintKeys , MaySignIn: actor.APIKey.MaySignIn }
+		if actor.APIKey.ExpiresAt != nil { reply.Key.ExpiresAt = actor.APIKey.ExpiresAt.UTC() }
 	}
+	return
+}
+
+// portalContract is the version of ProjectPortal's contract this app
+// speaks: what it may call from outside, field for field (the "Portal
+// contract" section of the go-webserver skill's SKILL.md, which ProjectPortal's
+// CROSS_PROJECT.md points at). The webserver-upgrade skill's status reads it.
+const portalContract = 3
+
+// capabilities are the optional parts of that contract this app has on right
+// now. The portal turns each one on only when it is listed here.
+func ( handlers *Handlers ) capabilities() ( result []string ) {
+	// One line per capability, in the contract's order, so an app that left
+	// one of them out drops its line and nothing else. E2EEDB has no
+	// key_sign_in: no key makes its own login link here (see createMyLoginLink).
+	result = []string{}
+	keys := false
+	keys = handlers.cfg().APIKeysEnabled
+	result = append( result , "viewer_role" )
+	result = append( result , "account_expiry" )
+	if keys { result = append( result , "key_minting" ) }
+	if keys { result = append( result , "service_accounts" ) }
+	if keys { result = append( result , "key_grants" ) }
+	result = append( result , "error_codes" )
+	if keys { result = append( result , "key_rotation" ) }
+	result = append( result , "admin_sessions" )
+	if keys { result = append( result , "owner_sign_in" ) }
+	result = append( result , "user_theme" )
 	return
 }
 

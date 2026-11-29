@@ -151,12 +151,13 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 	} , handlers.restoreAnyAPIKey , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAdmin , handlers.Guard.RequireSession )
 	apidoc.Mount( app , "POST" , "/api/admin/keys/{key_id}/revoke" , apidoc.Op{
 		Summary: "Revoke anyone's key",
+		Description: "Stops the key at once, and every key it made, down the chain. Needs a browser session or a key with may_mint_keys (any other key gets 403 key_minting_off), which may not revoke the owner's keys.",
 		Tag: "API keys",
-		Access: apidoc.SessionOnly,
 		Role: apidoc.Admin,
 		Feature: "api_keys",
+		MCPHTTP: "Manages API keys, which no MCP tool does.",
 		Errors: []int{ 400 , 401 , 403 , 404 },
-	} , handlers.revokeAnyAPIKey , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAdmin , handlers.Guard.RequireSession )
+	} , handlers.revokeAnyAPIKey , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "GET" , "/api/admin/theme-defaults" , apidoc.Op{
 		Summary: "Default themes",
 		Description: "The theme list everyone without their own list sees. themes is null while the built-in ones apply.",
@@ -182,7 +183,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 	} , handlers.listUsers , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "POST" , "/api/admin/users" , apidoc.Op{
 		Summary: "Create an account",
-		Description: "Make a new account and its first login link, to hand to the person. role is admin or user. Answers with user_id and the link.",
+		Description: "Make a new account and its first login link, to hand to the person. role is admin, user or viewer (reads only). account_expires_at, when given, is when the account stops working. Answers with user_id and the link.",
 		Tag: "Admin",
 		Role: apidoc.Admin,
 		Status: 201,
@@ -209,6 +210,32 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Role: apidoc.Admin,
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.setUserDisabled , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/expiry" , apidoc.Op{
+		Summary: "Set when an account expires",
+		Description: "expires_at is when the account stops working (RFC 3339), or null for never. Once it passes the account counts as disabled: sign-in, its sessions and its keys stop, and housekeeping disables it and revokes its access. A later expiry does not re-enable an account housekeeping already disabled. It must be in the future. The owner's account never expires, nobody sets their own, and only the owner sets an admin's.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.setUserExpiry , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "GET" , "/api/admin/users/{user_id}/keys" , apidoc.Op{
+		Summary: "An account's keys",
+		Description: "One account's keys, revoked and expired ones included, newest first. Each row says which key minted it (minted_by_key, empty when a person made it). Needs a browser session or a key with may_mint_keys; any other key gets 403 key_minting_off. Follows the owner ladder: nobody lists the owner's keys this way, and only the owner lists another admin's.",
+		Tag: "API keys",
+		Role: apidoc.Admin,
+		Feature: "api_keys",
+		MCPHTTP: "Manages API keys, which no MCP tool does.",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.listUserAPIKeys , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/keys" , apidoc.Op{
+		Summary: "Make a key for an account",
+		Description: "Needs a browser session or a key the owner allowed to make keys (may_mint_keys); any other key gets 403 key_minting_off. The role is capped at the account's own; expires_in_days is required (1-365). Never for the owner. The new key records the key that made it, can never make keys or sign-in links itself, and is revoked when that key is revoked or deleted. Answers with the key and its credential, shown only now.",
+		Tag: "API keys",
+		Role: apidoc.Admin,
+		Feature: "api_keys",
+		MCPHTTP: "Makes an API key, which no MCP tool does.",
+		Status: 201,
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.mintKeyForUser , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/reissue-login" , apidoc.Op{
 		Summary: "A new login link for an account",
 		Description: "For someone who lost their device or their link: a fresh login link for their account. From a browser session only: an API key gets 403.",
@@ -241,14 +268,14 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 	} , handlers.revokeAccess , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/role" , apidoc.Op{
 		Summary: "Change an account's role",
-		Description: "Make an account an admin or an ordinary user. Only the owner takes an admin's rights away; the owner is always an admin, and nobody changes their own role. Becoming an admin ends the account's sessions and live login link.",
+		Description: "Make an account an admin, an ordinary user, or a viewer, who may read but change nothing. Only the owner takes an admin's rights away; the owner is always an admin, and nobody changes their own role. Becoming an admin ends the account's sessions and live login link.",
 		Tag: "Admin",
 		Role: apidoc.Admin,
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.setUserRole , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "GET" , "/api/admin/users/{user_id}/sessions" , apidoc.Op{
 		Summary: "An account's signed-in devices",
-		Description: "Where an account is signed in: every session, with when it started and was last seen. Addresses are shown to the owner only, and only the owner sees the owner's.",
+		Description: "Where an account is signed in: every session, with when it started and was last seen. Addresses are shown to the owner and service accounts only. Nobody sees the owner's, and only the owner sees another admin's.",
 		Tag: "Admin",
 		Role: apidoc.Admin,
 		Feature: "sessions",
@@ -261,6 +288,14 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "sessions",
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.revokeUserSession , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/theme" , apidoc.Op{
+		Summary: "Give an account a theme",
+		Description: "Put one theme (the Theme schema) on another account and make it the one it uses. It starts from the list the account sees now (its own, else the defaults, else the built-in ones), replaces the theme with the same id or adds it at the end (at most 40), and saves that as the account's own list. Only the owner does this to an admin, and nobody to the owner.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		Feature: "appearance",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.setUserTheme , handlers.Guard.RequireAdmin )
 	apidoc.MountStream( app , "GET" , "/api/api.json" , apidoc.Op{
 		Summary: "This document",
 		Tag: "Monitoring",
@@ -269,6 +304,14 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		ReplyType: "application/json",
 		Errors: []int{ 401 , 404 },
 	} , handlers.getOpenAPI , handlers.Guard.RequireLogin )
+	apidoc.MountStream( app , "GET" , "/api/api.md" , apidoc.Op{
+		Summary: "The API reference as Markdown tables for people",
+		Tag: "Monitoring",
+		Feature: "openapi",
+		MCPHTTP: "The API reference itself, for people; GET /api/api.json is the same as JSON.",
+		ReplyType: "text/markdown",
+		Errors: []int{ 401 , 404 },
+	} , handlers.getAPIDoc , handlers.Guard.RequireLogin )
 	apidoc.Mount( app , "GET" , "/api/changes" , apidoc.Op{
 		Summary: "What changed since you last synced",
 		Description: "Every write and delete in your account after change number since, oldest first, without bodies. Start from 0, keep calling with next_since while more is true, and save next_since for next time. 410 sync_expired: deletes you never saw have been purged; start again from 0.",
@@ -380,6 +423,15 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Status: 201,
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.createMyAPIKey , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
+	apidoc.Mount( app , "POST" , "/api/keys/self/rotate" , apidoc.Op{
+		Summary: "Rotate the calling key",
+		Description: "Gives the calling key a new secret and answers its new credential, shown only now. The old secret stops working at once. The key's id, name, role, grants, lineage and expiry stay as they are, so the keys and links it made keep working; rotating never extends the expiry. A viewer key may call it.",
+		Tag: "API keys",
+		Access: apidoc.KeyOnly,
+		Feature: "api_keys",
+		MCPHTTP: "Makes an API key's credential, which no MCP tool does.",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.rotateSelf , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAPIKey )
 	apidoc.Mount( app , "POST" , "/api/keys/{key_id}/delete" , apidoc.Op{
 		Summary: "Delete one of your keys",
 		Tag: "API keys",
@@ -394,6 +446,14 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "api_keys",
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.setMyAPIKeyExpiry , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
+	apidoc.Mount( app , "POST" , "/api/keys/{key_id}/mint-keys" , apidoc.Op{
+		Summary: "Let one of your keys make keys",
+		Description: "Owner only, on one of your own admin-role keys. When on, the key may make keys for other accounts (never the owner's) through POST /api/admin/users/{user_id}/keys, list them, and revoke them. Each key it makes records it, and revoking or deleting this key revokes them all.",
+		Tag: "API keys",
+		Access: apidoc.SessionOnly,
+		Feature: "api_keys",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.setMyAPIKeyMinting , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
 	apidoc.Mount( app , "POST" , "/api/keys/{key_id}/rename" , apidoc.Op{
 		Summary: "Rename one of your keys",
 		Tag: "API keys",
@@ -415,6 +475,14 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "api_keys",
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.revokeMyAPIKey , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
+	apidoc.Mount( app , "POST" , "/api/keys/{key_id}/rotate" , apidoc.Op{
+		Summary: "Rotate one of your keys",
+		Description: "The owner only: gives one of the owner's own keys a new secret and answers its new credential, shown only now. The old secret stops working at once; nothing else about the key changes.",
+		Tag: "API keys",
+		Access: apidoc.SessionOnly,
+		Feature: "api_keys",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.rotateMyAPIKey , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
 	apidoc.MountStream( app , "GET" , "/api/language" , apidoc.Op{
 		Summary: "The UI's text",
 		Tag: "Account",
@@ -544,6 +612,43 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		ReplyType: "text/event-stream",
 		Errors: []int{ 400 , 404 },
 	} , handlers.streamLogs , handlers.featureGuards()[ "logs" ] , handlers.Guard.RequireOwner )
+	apidoc.Mount( app , "GET" , "/api/owner/portal" , apidoc.Op{
+		Summary: "ProjectPortal's accounts",
+		Description: "The service accounts ProjectPortal works through, each with its live keys and when they expire.",
+		Tag: "Owner",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Feature: "api_keys",
+		Errors: []int{ 404 },
+	} , handlers.getPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner )
+	apidoc.Mount( app , "POST" , "/api/owner/portal/connect" , apidoc.Op{
+		Summary: "Connect ProjectPortal",
+		Description: "Makes the service account named name (ProjectPortal when left out) if there is none, and one admin key for it, lasting days (1-365), that may make keys for other accounts and never makes sign-in links for other admins. owner_sign_in true also lets it sign you, the owner, in. Answers with the key and its credential, shown only now: paste it into ProjectPortal as this app's admin key.",
+		Tag: "Owner",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Feature: "api_keys",
+		Status: 201,
+		Errors: []int{ 400 , 403 , 404 },
+	} , handlers.connectPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner )
+	apidoc.Mount( app , "POST" , "/api/owner/portal/disconnect" , apidoc.Op{
+		Summary: "Disconnect ProjectPortal",
+		Description: "Revokes every key of the service account user_id, and with them every key and link those keys made. The account stays, with no way in, until Connect gives it a key again.",
+		Tag: "Owner",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Feature: "api_keys",
+		Errors: []int{ 400 , 403 , 404 },
+	} , handlers.disconnectPortal , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner )
+	apidoc.Mount( app , "POST" , "/api/owner/portal/owner-sign-in" , apidoc.Op{
+		Summary: "Let ProjectPortal sign you in",
+		Description: "on true lets the service account user_id make one-time, 15-minute login links for you, the owner, so Join and Open in ProjectPortal sign you in as yourself. on false stops it. Links it already made still work until used or expired; Disconnect voids them.",
+		Tag: "Owner",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Owner,
+		Feature: "api_keys",
+		Errors: []int{ 400 , 403 , 404 },
+	} , handlers.setPortalOwnerSignIn , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireOwner )
 	apidoc.Mount( app , "GET" , "/api/owner/settings" , apidoc.Op{
 		Summary: "config.yaml, as a form",
 		Tag: "Owner",
@@ -560,6 +665,16 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "settings",
 		Errors: []int{ 400 , 403 , 404 , 409 },
 	} , handlers.saveSettings , handlers.Guard.RequireOwner )
+	apidoc.Mount( app , "POST" , "/api/portal/owner-login-link" , apidoc.Op{
+		Summary: "A login link for the owner, for ProjectPortal",
+		Description: "Only a service account's key, and only once the owner switched on \"Sign me in from ProjectPortal\" for that account (403 otherwise). Answers a login link for the owner that works once, for 15 minutes, and user_id, the owner's id here. Two-factor sign-in still asks for a code.",
+		Tag: "Owner",
+		Access: apidoc.KeyOnly,
+		Role: apidoc.Admin,
+		Feature: "api_keys",
+		MCPHTTP: "ProjectPortal's own call: a way in as the owner is never an agent's tool.",
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.portalOwnerLoginLink , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAPIKey , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "GET" , "/api/ready" , apidoc.Op{
 		Summary: "Can the server do real work",
 		Tag: "Monitoring",

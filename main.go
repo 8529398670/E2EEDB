@@ -81,6 +81,9 @@ var (
 	// into this binary, so a copy on disk could only disagree with them.
 	//go:embed config/api.json
 	embeddedOpenAPI []byte
+	// The same reference as tables for people, which /docs/api renders.
+	//go:embed config/api.md
+	embeddedAPIDoc []byte
 
 
 	//go:embed config/defaults.yaml
@@ -111,6 +114,10 @@ var (
 	version   = "dev"
 	commit    = "unknown"
 	buildDate = "unknown"
+	// The skill and its commit this app was scaffolded from, read from
+	// .skill-origin.yaml by the same scripts. Empty without that file.
+	skill       = ""
+	skillCommit = ""
 )
 
 func main() {
@@ -241,6 +248,7 @@ func run() ( err error ) {
 
 	guard := security.New( store , settings )
 	handlers := routes.New( store , settings , guard , lang , static_server , version )
+	handlers.Skill , handlers.SkillCommit = skill , skillCommit
 	handlers.Logs = logger
 	registry := jobs.New( store , logger )
 	jobs.Housekeeping( registry , store , logger , settings )
@@ -249,6 +257,7 @@ func run() ( err error ) {
 	handlers.Jobs = registry
 	handlers.ErrorPages = error_pages
 	handlers.OpenAPI = embeddedOpenAPI
+	handlers.APIDoc = embeddedAPIDoc
 	handlers.LogStream = log_stream
 
 	app := fiber.New( fiber.Config{

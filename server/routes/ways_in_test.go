@@ -55,6 +55,40 @@ func TestLosingTheRightEndsWhatTheKeysMade( t *testing.T ) {
 	}
 }
 
+// S22: revoking an account's access, or deleting it, ends what its keys made
+// in other accounts too, as disabling does (S20). Before, both stopped the
+// keys themselves but left their links and the browsers those signed in.
+func TestRevokingOrDeletingEndsWhatTheKeysMade( t *testing.T ) {
+	for _ , how := range []string{ "revoke-access" , "delete" } {
+		fixture := newAuthFixture( t )
+		bob , err := models.CreateUser( fixture.store , "Bob" , models.RoleAdmin )
+		if err != nil { t.Fatal( err ) }
+		key , _ , err := models.IssueAPIKey( fixture.store , bob.ID , "ops" , models.RoleAdmin , time.Hour )
+		if err != nil { t.Fatal( err ) }
+		status , reply := fixture.withKey( t , key , http.MethodPost , "/api/admin/users" , fiber.Map{ "display_name": "Carol" , "role": "user" , "max_uses": 0 , "expires_in_minutes": 0 } )
+		if status != fiber.StatusCreated { t.Fatalf( "%s: create: %d %v" , how , status , reply ) }
+		credential := strings.TrimPrefix( reply[ "login_path" ].( string ) , "/login/" )
+		as_carol := fixture.browser()
+		if status , _ := as_carol.post( t , "/api/login" , fiber.Map{ "credential": credential } ); status != fiber.StatusOK { t.Fatalf( "%s: sign-in as Carol: %d" , how , status ) }
+		person := fixture.signIn( t , fixture.alice.ID )
+		// No key reissues a link here (reissueLogin is session-only), but a link
+		// can still carry the key that asked for it: make one as that key would.
+		reissued , _ , err := models.IssueLoginLink( fixture.store , fixture.alice.ID , models.LoginLinkOptions{ MaxUses: 1 , TTL: time.Hour , MintedByKey: strings.SplitN( key , "." , 2 )[ 0 ] } )
+		if err != nil { t.Fatalf( "%s: reissue: %v" , how , err ) }
+		as_alice := fixture.browser()
+		if status , _ := as_alice.post( t , "/api/login" , fiber.Map{ "credential": reissued } ); status != fiber.StatusOK { t.Fatalf( "%s: sign-in as Alice: %d" , how , status ) }
+
+		owner := fixture.signIn( t , fixture.owner.ID )
+		status , reply = send( t , owner , userPath( bob , how ) , fiber.Map{} )
+		if status != fiber.StatusOK { t.Fatalf( "%s: %d %v" , how , status , reply ) }
+		if as_carol.signedIn( t ) { t.Fatalf( "%s: the browser Bob's key signed in as Carol is still signed in" , how ) }
+		if status , _ := fixture.browser().post( t , "/api/login" , fiber.Map{ "credential": credential } ); status == fiber.StatusOK { t.Fatalf( "%s: the link Bob's key made still signs in" , how ) }
+		if as_alice.signedIn( t ) { t.Fatalf( "%s: the browser Bob's key signed in as Alice is still signed in" , how ) }
+		if status , _ := fixture.browser().post( t , "/api/login" , fiber.Map{ "credential": reissued } ); status == fiber.StatusOK { t.Fatalf( "%s: the link Bob's key reissued still signs in" , how ) }
+		if person.signedIn( t ) == false { t.Fatalf( "%s: a session nobody's key made was signed out" , how ) }
+	}
+}
+
 // S19: an admin can sign in as anyone below them, by resetting two-factor
 // and reissuing a link. That is how links work, so it is made visible: the
 // session records who issued its link, and the account's own log says so.
