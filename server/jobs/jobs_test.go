@@ -3,6 +3,7 @@ package jobs
 import (
 	errors "errors"
 	filepath "path/filepath"
+	strings "strings"
 	sync "sync"
 	atomic "sync/atomic"
 	testing "testing"
@@ -68,6 +69,17 @@ func TestNeverRunJobIsDueAtOnce( t *testing.T ) {
 	if status.LastSuccess == nil || status.LastFailure != nil {
 		t.Fatalf( "success and failure stamps: %+v" , status )
 	}
+}
+
+func TestRegisteringANameTwicePanics( t *testing.T ) {
+	registry , _ := testRegistry( t )
+	registry.Register( "a" , hour , func() ( note string , err error ) { return } )
+	defer func() {
+		message , _ := recover().( string )
+		if strings.Contains( message , `"a" is already registered` ) == false { t.Fatalf( "recovered %q" , message ) }
+	}()
+	registry.Register( "a" , hour , func() ( note string , err error ) { return } )
+	t.Fatal( "the second Register did not panic" )
 }
 
 func TestNotDueUntilTheIntervalHasPassed( t *testing.T ) {

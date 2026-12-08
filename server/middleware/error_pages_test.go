@@ -42,7 +42,7 @@ func errorPageApp( t *testing.T , rate_limit int ) ( app *fiber.App ) {
 	server.NotFound = pages.NotFound( server.NotFound )
 
 	settings := config.NewStaticHolder( &config.Config{ RateLimitMax: rate_limit , RateLimitSignInMax: rate_limit , RateLimitWindow: time.Minute } )
-	app = fiber.New( fiber.Config{ ErrorHandler: NewErrorHandler( pages ) } )
+	app = fiber.New( fiber.Config{ ErrorHandler: NewErrorHandler( pages , settings ) } )
 	app.Use( RequestID() )
 	app.Use( Recover( settings ) )
 	app.Use( SecurityHeaders( settings ) )

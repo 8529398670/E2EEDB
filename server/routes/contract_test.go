@@ -91,6 +91,8 @@ func TestAViewerReadsButChangesNothing( t *testing.T ) {
 	if status != fiber.StatusOK { t.Fatalf( "cancel: %d %v" , status , reply ) }
 	status , reply = send( t , alice , "/api/account/sessions/revoke-others" , fiber.Map{} )
 	if status != fiber.StatusOK { t.Fatalf( "revoke others: %d %v" , status , reply ) }
+	status , reply = send( t , alice , "/api/bulk/account/sessions/revoke" , fiber.Map{ "items": []fiber.Map{ { "session_id": "none" } } } )
+	if status == fiber.StatusForbidden { t.Fatalf( "bulk revoke of its own sessions: %d %v" , status , reply ) }
 	status , reply = send( t , alice , "/api/logout" , fiber.Map{} )
 	if status != fiber.StatusOK { t.Fatalf( "logout: %d %v" , status , reply ) }
 

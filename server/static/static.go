@@ -19,6 +19,8 @@ package static
 import (
 	bytes "bytes"
 	gzip "compress/gzip"
+	hex "encoding/hex"
+	fnv "hash/fnv"
 	fs "io/fs"
 	mime "mime"
 	path "path"
@@ -66,6 +68,13 @@ type Server struct {
 
 func New( fsys fs.FS ) ( server *Server , err error ) {
 	server = &Server{ NotFound: plainNotFound , fsys: fsys , indexFile: "index.html" }
+	return
+}
+
+// FS is the files being served, for what is made from them (server/brand
+// reads an app's own static/icon.png).
+func ( server *Server ) FS() ( result fs.FS ) {
+	result = server.fsys
 	return
 }
 
@@ -241,5 +250,28 @@ func ( server *Server ) sendText( c fiber.Ctx , name string ) ( err error ) {
 
 	c.Set( fiber.HeaderContentEncoding , "gzip" )
 	err = c.Send( compressed.Bytes() )
+	return
+}
+
+// ETag is the validator for a text asset: a hash of its bytes, so it changes
+// exactly when the file does. server/brand uses it for the icons it makes.
+func ETag( body []byte ) ( result string ) {
+	hasher := fnv.New64a()
+	hasher.Write( body )
+	result = `W/"` + hex.EncodeToString( hasher.Sum( nil ) ) + `"`
+	return
+}
+
+// ETagMatches is If-None-Match's weak comparison: any listed tag equal to
+// ours once the W/ prefixes are set aside, or "*".
+func ETagMatches( header string , tag string ) ( result bool ) {
+	want := strings.TrimPrefix( tag , "W/" )
+	for _ , candidate := range strings.Split( header , "," ) {
+		candidate = strings.TrimSpace( candidate )
+		if candidate == "*" || strings.TrimPrefix( candidate , "W/" ) == want {
+			result = true
+			return
+		}
+	}
 	return
 }

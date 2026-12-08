@@ -3,12 +3,14 @@ package routes
 import (
 	http "net/http"
 	os "os"
+	slices "slices"
 	strings "strings"
 	testing "testing"
 	time "time"
 
 	fiber "github.com/gofiber/fiber/v3"
 
+	brand "github.com/8529398670/E2EEDB/server/brand"
 	config "github.com/8529398670/E2EEDB/server/config"
 	middleware "github.com/8529398670/E2EEDB/server/middleware"
 )
@@ -48,6 +50,9 @@ func TestEveryRouteSaysNoStore( t *testing.T ) {
 	for _ , route := range app.GetRoutes( true ) {
 		if route.Path == "/*" || route.Method == http.MethodHead || route.Method == http.MethodOptions { continue }
 		if route.Path == "/api/owner/logs/stream" { continue } // a stream never ends; stream.Serve sets no-store itself
+		// The icons, manifest and brand.js are files like any in static/ and
+		// keep that rule: revalidated, checked below.
+		if slices.Contains( brand.Paths , route.Path ) { continue }
 		path := route.Path
 		for _ , part := range strings.Split( path , "/" ) {
 			if strings.HasPrefix( part , ":" ) || strings.HasPrefix( part , "*" ) { path = strings.Replace( path , part , "1" , 1 ) }
@@ -64,5 +69,12 @@ func TestEveryRouteSaysNoStore( t *testing.T ) {
 	if checked < 20 { t.Fatalf( "only %d routes checked" , checked ) }
 	if cache := ask( http.MethodGet , "/" , "" ).Header.Get( fiber.HeaderCacheControl ); strings.Contains( cache , "no-store" ) == false {
 		t.Errorf( "index.html: %q" , cache )
+	}
+	// The icons, manifest and brand.js are revalidated, not refused: the
+	// browser may keep them, a shared cache may not.
+	for _ , path := range brand.Paths {
+		if cache := ask( http.MethodGet , path , "" ).Header.Get( fiber.HeaderCacheControl ); strings.Contains( cache , "private" ) == false || strings.Contains( cache , "no-cache" ) == false {
+			t.Errorf( "%s: %q" , path , cache )
+		}
 	}
 }

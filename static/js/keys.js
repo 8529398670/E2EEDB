@@ -38,10 +38,12 @@ const Keys = {
         Dom.show( Dom.get( "key-doc-part" ) , true );
       }
     }
-    // Only an admin is offered the role choice. A non-admin has exactly one
-    // option, and an "admin" entry the server would refuse is worse than no
-    // choice at all.
-    Dom.show( Dom.get( "key-role-field" ) , me.role === "admin" );
+    // The role choice: user or viewer for everyone, admin only for an admin.
+    // An "admin" entry the server would refuse is worse than no entry at all.
+    Dom.show( Dom.get( "key-role-field" ) , me.role !== "viewer" );
+    const adminOption = Dom.get( "key-role" ).querySelector( "option[value=admin]" );
+    adminOption.disabled = me.role !== "admin";
+    Dom.show( adminOption , me.role === "admin" );
     Dom.onSubmit( Dom.get( "create-key-form" ) , this.onCreate.bind( this ) );
     // A collection-scoped key needs that collection's keys, which only the
     // Documents screen holds: the button opens its Share dialog with a picker.
@@ -81,7 +83,7 @@ const Keys = {
   async onCreate( event ) {
     event.preventDefault();
     const name = Dom.get( "key-name" ).value.trim();
-    const role = this.me.role === "admin" ? Dom.get( "key-role" ).value : "user";
+    const role = Dom.get( "key-role" ).value;
 
     // An empty field means "no opinion", which the server reads as its
     // configured default. Sending 0 instead would ask for a key that never
@@ -165,7 +167,9 @@ const Keys = {
   // table this one is not. This table keeps its row, so the name being edited
   // does not vanish from under the keyboard; the other shows the same key.
   nameCell( key , rename , refreshOther ) {
-    const cell = Dom.el( "td" , { children: [ Dom.editable( key.name , {
+    // A viewer changes nothing, its own keys' names included.
+    const plain = Keys.me.role === "viewer" ? Dom.el( "span" , { text: key.name } ) : null;
+    const cell = Dom.el( "td" , { children: [ plain || Dom.editable( key.name , {
       label: I18n.get( "api_keys.table_name" ),
       maxLength: 80,
       save: async function ( name ) {
@@ -203,6 +207,20 @@ const Keys = {
   statusBadge( key ) {
     const tone = key.revoked ? "secondary" : key.expired ? "warning" : "success";
     return Dom.badge( Keys.statusText( key ) , tone );
+  },
+
+  // The status cell: the badge, and for a key an agent made for itself through
+  // MCP a second one with the key it was made through.
+  statusCell( key ) {
+    const badges = [ Keys.statusBadge( key ) ];
+    if ( key.agent_key ) {
+      badges.push( document.createTextNode( " " ) , Dom.badge( I18n.get( "api_keys.status_agent" ) , "info" ) );
+    }
+    if ( key.agent_key && key.minted_by_key ) {
+      const text = I18n.get( "api_keys.agent_minted_by" ).replace( "{key}" , () => key.minted_by_key );
+      badges.push( Dom.el( "div" , { class: "small text-body-secondary" , text } ) );
+    }
+    return Dom.el( "td" , { children: badges } );
   },
 
   // revokeButton and deleteButton are shared by both tables: the only
@@ -319,11 +337,12 @@ const Keys = {
         Keys.nameCell( key , ( id , name , expect ) => Api.renameKey( id , name , expect ) ,
           async () => { if ( Keys.me.role === "admin" ) await Keys.refreshAll(); } ),
         Keys.roleCell( key ),
-        Dom.el( "td" , { children: [ Keys.statusBadge( key ) ] } ),
+        Keys.statusCell( key ),
         Dom.el( "td" , { children: [ Dom.when( key.last_used_at , I18n.get( "api_keys.never" ) ) ] } ),
         Dom.el( "td" , { children: [ Dom.when( key.expires_at , I18n.get( "api_keys.never" ) ) ] } ),
         Dom.el( "td" , { children: [
-          Dom.rowActions( key.name , [
+          // A viewer's keys are listed, not changed: the server would refuse.
+          Dom.rowActions( key.name , Keys.me.role === "viewer" ? [] : [
             Keys.expiryButton( key , function ( id , days ) { return Api.setKeyExpiry( id , days ); } ),
             Keys.revokeButton( key , function ( id ) { return Api.revokeKey( id ); } ),
             Keys.deleteButton( key , function ( id ) { return Api.deleteKey( id ); } , function ( id ) { return Api.restoreKey( id ); } ),
@@ -341,7 +360,7 @@ const Keys = {
         Dom.el( "td" , { text: key.display_name || ( "#" + key.user_id ) } ),
         Keys.nameCell( key , ( id , name , expect ) => Api.renameAnyKey( id , name , expect ) , () => Keys.refresh() ),
         Dom.el( "td" , { text: key.role } ),
-        Dom.el( "td" , { children: [ Keys.statusBadge( key ) ] } ),
+        Keys.statusCell( key ),
         Dom.el( "td" , { children: [ Dom.when( key.last_used_at , I18n.get( "api_keys.never" ) ) ] } ),
         Dom.el( "td" , { children: [ Dom.when( key.expires_at , I18n.get( "api_keys.never" ) ) ] } ),
         Dom.el( "td" , { children: [

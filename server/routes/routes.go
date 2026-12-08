@@ -15,6 +15,7 @@ import (
 	fiber "github.com/gofiber/fiber/v3"
 
 	apidoc "github.com/8529398670/E2EEDB/server/apidoc"
+	brand "github.com/8529398670/E2EEDB/server/brand"
 	config "github.com/8529398670/E2EEDB/server/config"
 	db "github.com/8529398670/E2EEDB/server/db"
 	docstore "github.com/8529398670/E2EEDB/server/docstore"
@@ -145,6 +146,11 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 		err = apidoc.Refuse( c , fiber.StatusNotFound , "not found" , "" )
 		return
 	} )
+
+	// The icon in every size, the web manifest and /js/brand.js, made from
+	// app.name, app.accent and app.initials (server/brand). Before the
+	// catch-all, so they win over any file of the same name.
+	brand.New( handlers.Settings , handlers.Static.FS() ).Register( app )
 
 	// Catch-all static serving. Must be registered last -- it matches every
 	// remaining path, so anything added after this line never runs.

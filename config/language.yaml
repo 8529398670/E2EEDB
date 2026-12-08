@@ -424,6 +424,7 @@ theme:
   preview_row: "Table row {n}"
   preview_button: "Button"
   preset_default: "Default"
+  preset_mono: "Mono"
   preset_ocean: "Ocean"
   preset_forest: "Forest"
   preset_sepia: "Sepia"
@@ -669,6 +670,9 @@ api_keys:
   expiry_heading: "Change when {name} expires"
   expiry_help: "Counted from today. 0 means it never expires."
   expiry_changed: "Expiry changed."
+  # Keys an agent minted for itself through MCP.
+  status_agent: "agent key"
+  agent_minted_by: "made through MCP by key {key}"
   revoke_button: "Revoke"
   # Empty this string to stop asking for confirmation before revoking.
   revoke_confirm: "Revoke this key? Anything using it stops working immediately."
