@@ -18,7 +18,7 @@ import (
 	brand "github.com/8529398670/E2EEDB/server/brand"
 	config "github.com/8529398670/E2EEDB/server/config"
 	db "github.com/8529398670/E2EEDB/server/db"
-	docstore "github.com/8529398670/E2EEDB/server/docstore"
+	instances "github.com/8529398670/E2EEDB/server/instances"
 	errorpage "github.com/8529398670/E2EEDB/server/errorpage"
 	jobs "github.com/8529398670/E2EEDB/server/jobs"
 	language "github.com/8529398670/E2EEDB/server/language"
@@ -33,7 +33,11 @@ import (
 // rather than reaching for package-level globals is what makes the handlers
 // testable and keeps the wiring visible in main.go.
 type Handlers struct {
-	Store *db.Store
+	// Instances is control.db and every instance's database. A handler
+	// never reaches for one itself: it reads the one its request is bound
+	// to, handlers.store( c ) (spec INST-7). Only the owner's Instances
+	// screen works on the registry.
+	Instances *instances.Manager
 	// Settings is the running configuration: read it through cfg(), once per
 	// request, since config.yaml can change while the server runs.
 	Settings *config.Holder
@@ -43,7 +47,7 @@ type Handlers struct {
 	// Codes counts wrong two-factor codes per account, wherever they are
 	// typed. Six digits with a window of three steps would otherwise fall to
 	// a patient guesser.
-	Codes *models.AttemptGuard[ uint64 ]
+	Codes *models.AttemptGuard[ models.ScopedID ]
 	// Version is reported to MCP clients as serverInfo.version.
 	Version string
 	// Skill and SkillCommit are the webserver skill and its commit this app
@@ -57,16 +61,14 @@ type Handlers struct {
 	Logs *logs.Logger
 	// Jobs is the background job registry (server/jobs), set by main.go.
 	Jobs *jobs.Registry
-	// LogStream is who has the Logs screen open with Live on, set by main.go.
-	LogStream *stream.Hub
+	// LogStreams is who has the Logs screen open with Live on, one hub per
+	// scope, set by main.go.
+	LogStreams *stream.Hubs
 	// ErrorPages is what a browser gets while the app is in maintenance mode,
 	// set by main.go. Nil is fine: everyone gets the JSON answer.
 	ErrorPages *errorpage.Pages
 	// OpenAPI is config/api.json, set by main.go.
 	OpenAPI []byte
-	// Docs is the end-to-end encrypted document store, set by main.go. See
-	// docs.go.
-	Docs *docstore.Store
 	// APIDoc is config/api.md, set by main.go: the /docs/api page reads it.
 	APIDoc []byte
 
@@ -74,14 +76,14 @@ type Handlers struct {
 	readiness     readiness
 }
 
-func New( store *db.Store , settings *config.Holder , guard *security.Guard , lang *language.Language , static_server *static.Server , version string ) ( handlers *Handlers ) {
+func New( manager *instances.Manager , settings *config.Holder , guard *security.Guard , lang *language.Language , static_server *static.Server , version string ) ( handlers *Handlers ) {
 	handlers = &Handlers{
-		Store:    store,
+		Instances: manager,
 		Settings: settings,
 		Guard:    guard,
 		Language: lang,
 		Static:   static_server,
-		Codes:    models.NewAttemptGuard[ uint64 ]( models.AttemptMaxFailures ),
+		Codes:    models.NewAttemptGuard[ models.ScopedID ]( models.AttemptMaxFailures ),
 		Version:  version,
 	}
 	return
@@ -131,6 +133,7 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 	// a page; the link is spent by the POST that page sends when the person
 	// confirms. See auth.go and join.go.
 	app.Get( "/login/*" , handlers.ShowLoginPage )
+	app.Get( "/i/:scope" , handlers.ShowInstanceSignIn )
 	// /docs/api and /docs/mcp are the readable API and MCP references, for an
 	// app with no app.repo to link to (api_docs_md.go). Any other
 	// /docs/<collection>/<id> is a link to one document: the ordinary app
@@ -232,5 +235,12 @@ func jsonObjects[ T any ]( rows []T ) ( objects []map[string]any , err error ) {
 	if err != nil { return }
 	err = json.Unmarshal( encoded , &objects )
 	if objects == nil { objects = []map[string]any{} }
+	return
+}
+
+// store is the one database this request may read: its own instance's, or
+// control.db on the owner's own screens (security.StoreFrom).
+func ( handlers *Handlers ) store( c fiber.Ctx ) ( store *db.Store ) {
+	store = security.StoreFrom( c )
 	return
 }

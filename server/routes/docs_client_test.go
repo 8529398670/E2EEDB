@@ -46,7 +46,7 @@ func TestGoClientEndToEnd( t *testing.T ) {
 	if err != nil || meta.Version != meta.Seq { t.Fatalf( "set: %+v %v" , meta , err ) }
 
 	// What the server holds is not the plaintext.
-	stored , err := fixture.handlers.Docs.Get( fixture.alice.ID , "invoices" , id )
+	stored , err := fixture.docs().Get( fixture.alice.ID , "invoices" , id )
 	if err != nil { t.Fatal( err ) }
 	if string( stored.Body ) == "" || containsText( stored.Body , "ACME" ) { t.Fatal( "the server holds plaintext" ) }
 
@@ -155,11 +155,11 @@ func TestBigFolderDeletesInPages( t *testing.T ) {
 	// One partial call deletes a page and leaves the folder.
 	status , reply = fixture.withKey( t , api_key , "POST" , "/api/collections/" + work.ID + "/delete" , fiber.Map{ "partial": true } )
 	if status != fiber.StatusOK || reply[ "done" ] != false || reply[ "docs" ] != float64( 3 ) { t.Fatalf( "partial: %d %v" , status , reply ) }
-	if _ , err = fixture.handlers.Docs.GetCollection( fixture.alice.ID , work.ID ); err != nil { t.Fatalf( "folder went with a partial delete: %v" , err ) }
+	if _ , err = fixture.docs().GetCollection( fixture.alice.ID , work.ID ); err != nil { t.Fatalf( "folder went with a partial delete: %v" , err ) }
 
 	// The client pages through the rest.
 	removed , err := store.DeleteCollection( ctx , work.ID )
 	if err != nil || len( removed ) != 1 || removed[ 0 ] != work.ID { t.Fatalf( "delete: %v %v" , removed , err ) }
-	usage , _ := fixture.handlers.Docs.Usage( fixture.alice.ID )
+	usage , _ := fixture.docs().Usage( fixture.alice.ID )
 	if usage.Docs != 0 || usage.Tombstones != 8 { t.Fatalf( "usage after: %+v" , usage ) }
 }

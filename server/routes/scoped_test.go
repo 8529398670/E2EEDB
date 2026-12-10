@@ -48,7 +48,7 @@ func TestScopedAccessTokens( t *testing.T ) {
 	// collection envelope.
 	read_key , err := owner.PrepareShare( ctx , "projects" , false )
 	if err != nil || read_key.CanWrite() { t.Fatalf( "prepare: %v" , err ) }
-	stored , _ := fixture.handlers.Docs.Get( fixture.alice.ID , "projects" , "old" )
+	stored , _ := fixture.docs().Get( fixture.alice.ID , "projects" , "old" )
 	if client.EnvelopeKind( stored.Body ) != client.EnvelopeCollection { t.Fatal( "the private envelope was not sealed for sharing" ) }
 
 	// The scoped key, made the way the browser makes it.
@@ -89,7 +89,7 @@ func TestScopedAccessTokens( t *testing.T ) {
 	}
 	// Read-only: refused by the client (no write key) and by the server.
 	if _ , err = reader.Set( ctx , "alpha" , "b" , invoice{} ); errors.Is( err , client.ErrReadOnly ) == false { t.Fatalf( "reader wrote: %v" , err ) }
-	stolen , _ := fixture.handlers.Docs.Get( fixture.alice.ID , "alpha" , "a" )
+	stolen , _ := fixture.docs().Get( fixture.alice.ID , "alpha" , "a" )
 	if status , _ := fixture.withKey( t , reader_api , fiber.MethodPost , "/api/collections/alpha/docs/b" , fiber.Map{ "body": base64.StdEncoding.EncodeToString( stolen.Body ) } ); status != 403 {
 		t.Fatalf( "server let a read-only key write: %d" , status )
 	}
@@ -117,7 +117,7 @@ func TestScopedAccessTokens( t *testing.T ) {
 	}
 	made , err := writer.CreateCollection( ctx , client.NewCollection{ Name: "beta" , Parent: "alpha" } )
 	if err != nil { t.Fatalf( "writer folder: %+v %v" , made , err ) }
-	writer_id , _ , _ := strings.Cut( writer_api , "." )
+	writer_id := credentialID( writer_api )
 	if made.ByKey != writer_id { t.Fatalf( "by_key %q, want %q" , made.ByKey , writer_id ) }
 	beta := made.ID
 	if _ , err = writer.Set( ctx , beta , "b" , invoice{ Customer: "in beta" } ); err != nil { t.Fatal( err ) }
@@ -149,7 +149,7 @@ func TestScopedAccessTokens( t *testing.T ) {
 	if _ , err = fresh_owner.Get( ctx , "notes" , "a" , &back ); err != nil || back.Customer != "Notes" { t.Fatalf( "owner after move: %v" , err ) }
 
 	// Revoking the key ends it at once.
-	reader_id , _ , _ := strings.Cut( reader_api , "." )
+	reader_id := credentialID( reader_api )
 	if err = models.RevokeAPIKey( fixture.store , reader_id ); err != nil { t.Fatal( err ) }
 	if _ , err = later_reader.Get( ctx , "projects" , "old" , &back ); err == nil { t.Fatal( "a revoked token still reads" ) }
 }
@@ -218,7 +218,7 @@ func TestScopedKeysDieWithTheirFolder( t *testing.T ) {
 	status , reply := send( t , browser , "/api/keys" , fiber.Map{ "name": "w" , "scope": fiber.Map{ "collection": "shared" , "access": "write" } } )
 	if status != 201 { t.Fatalf( "scoped key: %d %v" , status , reply ) }
 	scoped_api := reply[ "credential" ].( string )
-	scoped_id , _ , _ := strings.Cut( scoped_api , "." )
+	scoped_id := credentialID( scoped_api )
 	// A key without its folder's born value is never minted.
 	if _ , _ , err = models.IssueScopedAPIKey( fixture.store , fixture.alice.ID , "no born" , models.KeyScope{ Collection: "shared" , Write: true } , time.Hour ); errors.Is( err , models.ErrScopeBorn ) == false {
 		t.Fatalf( "scoped key without born: %v" , err )
@@ -250,7 +250,7 @@ func TestScopedKeysDieWithTheirFolder( t *testing.T ) {
 // bornOf is collection's born value, which a scoped key is minted with.
 func bornOf( t *testing.T , fixture *authFixture , collection string ) int64 {
 	t.Helper()
-	entry , err := fixture.handlers.Docs.GetCollection( fixture.alice.ID , collection )
+	entry , err := fixture.docs().GetCollection( fixture.alice.ID , collection )
 	if err != nil { t.Fatal( err ) }
 	return entry.Born
 }

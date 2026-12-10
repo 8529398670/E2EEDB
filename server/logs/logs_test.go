@@ -282,3 +282,44 @@ func TestNamesAreSearchedAndAddedButNeverWritten( t *testing.T ) {
 	if err != nil { t.Fatal( err ) }
 	if bytes.Contains( stored , []byte( "Front Desk" ) ) { t.Fatalf( "a name reached the file: %s" , stored ) }
 }
+
+// An entry goes to its own instance's log, sealed under that instance's key,
+// and nowhere else; one for an instance with no log stays in the control log
+// saying which instance it was (spec INST-29).
+func TestEachInstanceHasItsOwnLog( t *testing.T ) {
+	control := testLogger( t , true )
+	home := t.TempDir()
+	instance_key := encryption.GenerateKeyHex()
+	control.Scoped( ScopeFinder{
+		Find: func( scope string ) ( dir string , key string , ok bool ) {
+			if scope != "inst-aaaaaaa" { return }
+			dir , key , ok = filepath.Join( home , "logs" ) , instance_key , true
+			return
+		},
+		List: func() ( scopes []string ) { return []string{ "inst-aaaaaaa" } },
+	} )
+	control.Start()
+	control.Log( Entry{ Kind: KindAdmin , Msg: "mine" , Scope: "inst-aaaaaaa" } )
+	control.Log( Entry{ Kind: KindAdmin , Msg: "nobody's" , Scope: "inst-bbbbbbb" } )
+	control.Log( Entry{ Kind: KindAdmin , Msg: "control's" , Scope: ControlScope } )
+	instance := control.For( "inst-aaaaaaa" )
+	if instance == nil || instance.Scope() != "inst-aaaaaaa" || control.For( "inst-bbbbbbb" ) != nil { t.Fatal( "For found the wrong logs" ) }
+	control.Close()
+
+	day := time.Now().UTC().Format( DayLayout )
+	read := func( logger *Logger ) ( text string ) {
+		records , _ , err := logger.ReadDay( day , Query{} , -1 , 100 )
+		if err != nil { t.Fatal( err ) }
+		for _ , record := range records { text += record.Msg + "|" + record.Scope + ";" }
+		return
+	}
+	if got := read( instance ); got != "mine|;" { t.Fatalf( "the instance's log holds %q" , got ) }
+	if got := read( control ); strings.Contains( got , "mine" ) || strings.Contains( got , "nobody's|inst-bbbbbbb;" ) == false || strings.Contains( got , "control's|;" ) == false {
+		t.Fatalf( "the control log holds %q" , got )
+	}
+	// The instance's lines open only with its own key.
+	raw , _ := os.ReadFile( filepath.Join( home , "logs" , day + ".jsonl" ) )
+	if bytes.Contains( raw , []byte( "mine" ) ) { t.Fatal( "the instance's log is plain text" ) }
+	other := New( instance.Settings() , encryption.GenerateKeyHex() , true )
+	if records , _ , _ := other.ReadDay( day , Query{} , -1 , 100 ); len( records ) != 0 { t.Fatal( "another key read the instance's log" ) }
+}

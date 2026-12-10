@@ -1,15 +1,25 @@
 // Package backup makes one file that holds a whole deployment's data, while
 // the server runs, and puts one back.
 //
-// A backup is a .tar.gz holding:
+// A backup is a .tar.gz holding (format 2, spec INST-36):
 //
-//	manifest.json   when it was made, and which key reads it
-//	app.db          a consistent copy, taken in one bolt read transaction
-//	docs.db         the document store, a consistent copy (SQLite VACUUM INTO);
-//	                its documents are ciphertext only the clients can open
-//	config.yaml     this deployment's settings
-//	storage/        application files
-//	secret.key      only with -include-key
+//	manifest.json                 when it was made, which key reads it, and the instance ids
+//	control.db                    the owner and the instance registry
+//	instances/<iid>/app.db        each instance's database, a consistent copy
+//	instances/<iid>/docs.db       its document store, a consistent copy (SQLite
+//	                              VACUUM INTO); its documents are ciphertext
+//	                              only the clients can open
+//	instances/<iid>/storage/      each instance's files
+//	config.yaml                   this deployment's settings
+//	secret.key                    only with -include-key
+//
+// Each database is copied in one bolt read transaction of its own, so each is
+// consistent; two instances are not copied at the same instant, which nothing
+// needs, since no record refers across them.
+//
+// A format 1 backup, from before instances, holds app.db and storage/ at the
+// top. Restoring one puts them back where a server from before instances kept
+// them, and the next start moves them into an instance (INST-40).
 //
 // The activity log is left out: it can be far larger than everything else,
 // and losing it loses history rather than data.
@@ -46,17 +56,20 @@ import (
 	db "github.com/8529398670/E2EEDB/server/db"
 	docstore "github.com/8529398670/E2EEDB/server/docstore"
 	encryption "github.com/8529398670/E2EEDB/server/encryption"
+	instances "github.com/8529398670/E2EEDB/server/instances"
 	models "github.com/8529398670/E2EEDB/server/models"
 )
 
 const (
 	// formatVersion goes up when an older restore could no longer read a
 	// backup correctly.
-	formatVersion = 1
+	formatVersion = 2
 
 	manifestName = "manifest.json"
 	databaseName = "app.db"
 	docsName     = config.DocsFileName
+	controlName  = "control.db"
+	instancesDir = "instances"
 	configName   = "config.yaml"
 	keyName      = "secret.key"
 	storageName  = "storage"
@@ -92,6 +105,8 @@ type Manifest struct {
 	EncryptAtRest  bool      `json:"encrypt_at_rest"`
 	KeyFingerprint string    `json:"key_fingerprint"`
 	ContainsKey    bool      `json:"contains_key"`
+	// Instances is every instance id in the backup (format 2).
+	Instances []string `json:"instances,omitempty"`
 }
 
 // Options says what Create makes. Out is a file to write or an existing
@@ -112,7 +127,7 @@ type Result struct {
 // Create writes a backup. Nothing appears at the final path until the whole
 // file is written and on disk, so a backup that fails half way leaves nothing
 // that looks like a backup.
-func Create( store *db.Store , cfg *config.Config , options Options ) ( result Result , err error ) {
+func Create( manager *instances.Manager , cfg *config.Config , options Options ) ( result Result , err error ) {
 	created := now().UTC()
 	target , err := targetPath( cfg , options , created )
 	if err != nil { return }
@@ -123,28 +138,33 @@ func Create( store *db.Store , cfg *config.Config , options Options ) ( result R
 		return
 	}
 
-	snapshot , err := tempFile( directory , ".snapshot-*" )
+	snapshot , err := os.MkdirTemp( directory , ".snapshot-*" )
 	if err != nil { return }
-	defer os.Remove( snapshot )
-	if err = store.Snapshot( snapshot ); err != nil {
-		err = fmt.Errorf( "could not copy the database: %w" , err )
+	defer os.RemoveAll( snapshot )
+	if err = manager.Control().Snapshot( filepath.Join( snapshot , controlName ) ); err != nil {
+		err = fmt.Errorf( "could not copy control.db: %w" , err )
 		return
 	}
-
-	// The document store, when there is one. It is taken a moment after
-	// app.db; the two never refer to each other beyond an account id, and a
-	// document whose account is gone is swept by the docs job.
-	docs_snapshot := snapshot + ".docs"
-	defer os.Remove( docs_snapshot )
-	if docs_err := docstore.Snapshot( cfg.DocsPath , docs_snapshot ); docs_err != nil {
-		if errors.Is( docs_err , fs.ErrNotExist ) == false {
-			err = fmt.Errorf( "could not copy the document store: %w" , docs_err )
+	ids := []string{}
+	for _ , instance := range manager.List() {
+		if instance.Status == instances.StatusPurged { continue }
+		target := filepath.Join( snapshot , instance.IID , databaseName )
+		if err = os.MkdirAll( filepath.Dir( target ) , 0o700 ); err != nil { return }
+		if err = manager.Snapshot( instance.IID , target ); err != nil {
+			err = fmt.Errorf( "could not copy instance %s: %w" , instance.IID , err )
 			return
 		}
-		docs_snapshot = ""
+		// Its document store, taken a moment after its app.db; the two never
+		// refer to each other beyond an account id, and a document whose
+		// account is gone is swept by the docs job.
+		if err = snapshotDocs( instances.Dir( cfg.AppDir , instance.IID ) , filepath.Join( snapshot , instance.IID , docsName ) ); err != nil {
+			err = fmt.Errorf( "could not copy the document store of instance %s: %w" , instance.IID , err )
+			return
+		}
+		ids = append( ids , instance.IID )
 	}
 
-	version , err := store.SchemaVersion()
+	version , err := manager.Control().SchemaVersion()
 	if err != nil { return }
 	manifest := Manifest{
 		Format:         formatVersion,
@@ -154,12 +174,13 @@ func Create( store *db.Store , cfg *config.Config , options Options ) ( result R
 		EncryptAtRest:  cfg.EncryptAtRest,
 		KeyFingerprint: encryption.KeyFingerprint( cfg.SecretKey ),
 		ContainsKey:    options.IncludeKey,
+		Instances:      ids,
 	}
 
 	partial , err := tempFile( directory , ".backup-*" )
 	if err != nil { return }
 	defer os.Remove( partial )
-	if err = writeArchive( partial , snapshot , docs_snapshot , cfg , manifest ); err != nil { return }
+	if err = writeArchive( partial , snapshot , cfg , manifest ); err != nil { return }
 	if err = os.Rename( partial , target ); err != nil { return }
 
 	info , err := os.Stat( target )
@@ -193,7 +214,7 @@ func tempFile( directory string , pattern string ) ( name string , err error ) {
 	return
 }
 
-func writeArchive( destination string , snapshot string , docs_snapshot string , cfg *config.Config , manifest Manifest ) ( err error ) {
+func writeArchive( destination string , snapshot string , cfg *config.Config , manifest Manifest ) ( err error ) {
 	output , err := os.OpenFile( destination , os.O_WRONLY|os.O_TRUNC , 0o600 )
 	if err != nil { return }
 	defer output.Close()
@@ -204,9 +225,15 @@ func writeArchive( destination string , snapshot string , docs_snapshot string ,
 	encoded , err := json.MarshalIndent( manifest , "" , "  " )
 	if err != nil { return }
 	if err = addBytes( archive , manifestName , encoded ); err != nil { return }
-	if err = addFile( archive , databaseName , snapshot ); err != nil { return }
-	if docs_snapshot != "" {
-		if err = addFile( archive , docsName , docs_snapshot ); err != nil { return }
+	if err = addFile( archive , controlName , filepath.Join( snapshot , controlName ) ); err != nil { return }
+	for _ , iid := range manifest.Instances {
+		member := path.Join( instancesDir , iid )
+		if err = addFile( archive , path.Join( member , databaseName ) , filepath.Join( snapshot , iid , databaseName ) ); err != nil { return }
+		// An instance nobody has written a document in has no docs.db.
+		if staged_docs := filepath.Join( snapshot , iid , docsName ); fileExists( staged_docs ) {
+			if err = addFile( archive , path.Join( member , docsName ) , staged_docs ); err != nil { return }
+		}
+		if err = addStorage( archive , filepath.Join( instances.Dir( cfg.AppDir , iid ) , config.StorageDirName ) , path.Join( member , storageName ) ); err != nil { return }
 	}
 
 	settings , err := os.ReadFile( cfg.ConfigFile )
@@ -215,7 +242,6 @@ func writeArchive( destination string , snapshot string , docs_snapshot string ,
 	if manifest.ContainsKey {
 		if err = addBytes( archive , keyName , []byte( cfg.SecretKey + "\n" ) ); err != nil { return }
 	}
-	if err = addStorage( archive , cfg.StorageDir ); err != nil { return }
 
 	if err = archive.Close(); err != nil { return }
 	if err = zipped.Close(); err != nil { return }
@@ -253,7 +279,7 @@ func addFile( archive *tar.Writer , name string , source string ) ( err error ) 
 // could point anywhere, and following one would put something in the backup
 // nobody asked for. Storage is copied as it stands, not at the database's
 // moment, so a file written during a backup may or may not be in it.
-func addStorage( archive *tar.Writer , root string ) ( err error ) {
+func addStorage( archive *tar.Writer , root string , prefix string ) ( err error ) {
 	if _ , stat_err := os.Stat( root ); stat_err != nil { return }
 	err = filepath.WalkDir( root , func( name string , entry fs.DirEntry , walk_err error ) ( visit_err error ) {
 		if walk_err != nil {
@@ -264,7 +290,7 @@ func addStorage( archive *tar.Writer , root string ) ( err error ) {
 		}
 		relative , visit_err := filepath.Rel( root , name )
 		if visit_err != nil { return }
-		member := path.Join( storageName , filepath.ToSlash( relative ) )
+		member := path.Join( prefix , filepath.ToSlash( relative ) )
 		switch {
 		case entry.IsDir():
 			visit_err = archive.WriteHeader( &tar.Header{ Name: member + "/" , Typeflag: tar.TypeDir , Mode: 0o700 , ModTime: now() } )
@@ -285,10 +311,10 @@ func addStorage( archive *tar.Writer , root string ) ( err error ) {
 
 // RunScheduled is the hourly job's part: make a backup if one is on and due,
 // then drop the oldest beyond backups.keep. made is nil when nothing was due.
-func RunScheduled( store *db.Store , cfg *config.Config ) ( made *Result , removed int , err error ) {
+func RunScheduled( manager *instances.Manager , cfg *config.Config ) ( made *Result , removed int , err error ) {
 	if cfg.Backups.Enabled == false { return }
 	if due( cfg.Backups , now() ) == false { return }
-	result , err := Create( store , cfg , Options{ Auto: true } )
+	result , err := Create( manager , cfg , Options{ Auto: true } )
 	if err != nil { return }
 	made = &result
 	removed , err = Prune( cfg.Backups )
@@ -342,7 +368,7 @@ func Prune( settings config.BackupsConfig ) ( removed int , err error ) {
 		name := entry.Name()
 		if strings.HasPrefix( name , ".backup-" ) == false && strings.HasPrefix( name , ".snapshot-" ) == false { continue }
 		if info , info_err := entry.Info(); info_err == nil && now().Sub( info.ModTime() ) > staleAfter {
-			os.Remove( filepath.Join( settings.Dir , name ) )
+			os.RemoveAll( filepath.Join( settings.Dir , name ) )
 		}
 	}
 	return
@@ -369,6 +395,8 @@ type RestoreResult struct {
 	// SavedDocs is the document store the restore replaced, when the backup
 	// had one and there was one to replace.
 	SavedDocs string
+	// SavedInstances is where the instances folder that was there went.
+	SavedInstances string
 }
 
 // Restore replaces the database and storage with a backup's. It needs the
@@ -400,6 +428,28 @@ func Restore( cfg *config.Config , options RestoreOptions ) ( result RestoreResu
 	source_key , err := findKey( manifest , staging , cfg , options.KeyFile )
 	if err != nil { return }
 
+	if manifest.Format >= 2 {
+		err = rekeyInstances( cfg , manifest , staging , source_key , &result )
+	} else {
+		err = rekeyLegacy( cfg , staging , source_key , &result )
+	}
+	if err != nil { return }
+
+	// Again, because unpacking a big backup takes long enough for a server
+	// to have been started in the meantime.
+	if err = ensureStopped( cfg ); err != nil { return }
+	stamp := now().UTC().Format( stampLayout )
+	if manifest.Format >= 2 {
+		err = swapInInstances( cfg , staging , stamp , &result )
+	} else {
+		err = swapIn( cfg , staging , stamp , &result )
+	}
+	if err == nil { keepConfig( cfg , staging , stamp , &result ) }
+	return
+}
+
+// rekeyLegacy brings a format 1 backup's app.db onto the key in use.
+func rekeyLegacy( cfg *config.Config , staging string , source_key string , result *RestoreResult ) ( err error ) {
 	staged_database := filepath.Join( staging , databaseName )
 	// A backup from before records were bound to their place goes through
 	// Rekey too, even on the same key: that is what brings it up to date.
@@ -419,23 +469,69 @@ func Restore( cfg *config.Config , options RestoreOptions ) ( result RestoreResu
 		err = fmt.Errorf( "this backup's document store does not read back, nothing was changed: %w" , err )
 		return
 	}
+	return
+}
 
-	// Again, because unpacking a big backup takes long enough for a server
-	// to have been started in the meantime.
-	if err = ensureStopped( cfg ); err != nil { return }
-	err = swapIn( cfg , staging , now().UTC().Format( stampLayout ) , &result )
+// rekeyInstances brings a format 2 backup's control.db and every instance
+// database onto the key in use. Each instance is sealed under its own root
+// (instances.Root), which comes from the key, so each moves from the old root
+// to the new one.
+func rekeyInstances( cfg *config.Config , manifest Manifest , staging string , source_key string , result *RestoreResult ) ( err error ) {
+	type database struct {
+		path     string
+		old_root string
+		new_root string
+	}
+	databases := []database{ { filepath.Join( staging , controlName ) , source_key , cfg.SecretKey } }
+	for _ , iid := range manifest.Instances {
+		if instances.ValidIID( iid ) == false {
+			err = fmt.Errorf( "this backup names an instance %q that cannot be one" , iid )
+			return
+		}
+		databases = append( databases , database{
+			filepath.Join( staging , instancesDir , iid , databaseName ),
+			instances.Root( source_key , iid ),
+			instances.Root( cfg.SecretKey , iid ),
+		} )
+	}
+	for _ , each := range databases {
+		if each.old_root != each.new_root {
+			if err = db.Rekey( each.path , each.old_root , each.new_root , cfg.EncryptAtRest , models.RekeyRecord( each.old_root , each.new_root ) ); err != nil {
+				err = fmt.Errorf( "could not move %s onto the current key: %w" , filepath.Base( filepath.Dir( each.path ) ) , err )
+				return
+			}
+			result.Rekeyed = true
+		}
+		if err = db.CheckFile( each.path , each.new_root , cfg.EncryptAtRest ); err != nil {
+			err = fmt.Errorf( "this backup does not read back, nothing was changed: %w" , err )
+			return
+		}
+	}
+	// The document stores hold nothing sealed by the server, so a key change
+	// leaves them as they are; they only have to read back.
+	for _ , iid := range manifest.Instances {
+		if err = checkDocs( filepath.Join( staging , instancesDir , iid , docsName ) ); err != nil {
+			err = fmt.Errorf( "the document store of instance %s in this backup does not read back, nothing was changed: %w" , iid , err )
+			return
+		}
+	}
 	return
 }
 
 // ensureStopped answers by trying bolt's own lock, which works whether or not
 // the server has its control socket on.
 func ensureStopped( cfg *config.Config ) ( err error ) {
-	release , err := db.Exclusive( cfg.DatabasePath )
-	if errors.Is( err , db.ErrInUse ) {
-		err = ErrServerRunning
-		return
-	}
-	if err == nil {
+	for _ , held := range []string{ instances.ControlPath( cfg.AppDir ) , cfg.DatabasePath } {
+		if _ , stat_err := os.Stat( held ); stat_err != nil { continue }
+		release , lock_err := db.Exclusive( held )
+		if errors.Is( lock_err , db.ErrInUse ) {
+			err = ErrServerRunning
+			return
+		}
+		if lock_err != nil {
+			err = lock_err
+			return
+		}
 		release()
 	}
 	return
@@ -469,9 +565,68 @@ func swapIn( cfg *config.Config , staging string , stamp string , result *Restor
 		err = os.MkdirAll( cfg.StorageDir , 0o700 )
 	}
 	if err != nil { return }
-
+	// A format 1 backup's docs.db goes where a server from before instances
+	// kept it; the next start moves it into the instance with app.db.
 	if err = swapInDocs( cfg , staging , stamp , result ); err != nil { return }
+	// What a later server made -- control.db and the instances -- steps
+	// aside, so the next start moves this app.db into an instance of its own.
+	err = setAside( cfg , stamp , result )
+	return
+}
 
+// swapInInstances puts a format 2 backup's control.db and instances folder in
+// place, keeping what was there beside them.
+func swapInInstances( cfg *config.Config , staging string , stamp string , result *RestoreResult ) ( err error ) {
+	if err = setAside( cfg , stamp , result ); err != nil { return }
+	if err = os.Rename( filepath.Join( staging , controlName ) , instances.ControlPath( cfg.AppDir ) ); err != nil { return }
+	staged := filepath.Join( staging , instancesDir )
+	if _ , stat_err := os.Stat( staged ); stat_err == nil {
+		err = os.Rename( staged , filepath.Join( cfg.AppDir , instances.DirName ) )
+	}
+	if err != nil { return }
+	carryLogs( cfg , result.SavedInstances )
+	return
+}
+
+// carryLogs moves each instance's activity log from the folder set aside
+// into the instance put back, as the control log stays where it is: a backup
+// holds no logs, and what happened before the restore is still what happened.
+// An instance the backup does not have keeps its log in the folder set aside.
+func carryLogs( cfg *config.Config , saved string ) {
+	if saved == "" { return }
+	entries , _ := os.ReadDir( saved )
+	for _ , entry := range entries {
+		iid := entry.Name()
+		if entry.IsDir() == false || instances.ValidIID( iid ) == false { continue }
+		home := instances.Dir( cfg.AppDir , iid )
+		if _ , stat_err := os.Stat( home ); stat_err != nil { continue }
+		from := filepath.Join( saved , iid , config.LogsDirName )
+		to := filepath.Join( home , config.LogsDirName )
+		if _ , stat_err := os.Stat( to ); stat_err == nil { continue }
+		os.Rename( from , to )
+	}
+}
+
+// setAside moves control.db and the instances folder out of the way under a
+// name nothing opens.
+func setAside( cfg *config.Config , stamp string , result *RestoreResult ) ( err error ) {
+	control_path := instances.ControlPath( cfg.AppDir )
+	if _ , stat_err := os.Stat( control_path ); stat_err == nil {
+		saved := control_path + ".before-restore-" + stamp
+		if err = os.Rename( control_path , saved ); err != nil { return }
+		result.SavedDatabase = saved
+	}
+	folder := filepath.Join( cfg.AppDir , instances.DirName )
+	if _ , stat_err := os.Stat( folder ); stat_err == nil {
+		saved := folder + ".before-restore-" + stamp
+		if err = os.Rename( folder , saved ); err != nil { return }
+		result.SavedInstances = saved
+	}
+	return
+}
+
+// keepConfig leaves the backup's config.yaml beside the deployment's own.
+func keepConfig( cfg *config.Config , staging string , stamp string , result *RestoreResult ) {
 	staged_config := filepath.Join( staging , configName )
 	if _ , stat_err := os.Stat( staged_config ); stat_err == nil {
 		kept := filepath.Join( cfg.AppDir , configName + ".from-backup-" + stamp )
@@ -479,7 +634,6 @@ func swapIn( cfg *config.Config , staging string , stamp string , result *Restor
 			result.SavedConfig = kept
 		}
 	}
-	return
 }
 
 // memberPath checks one archive entry's name. A backup can come from anywhere
@@ -491,13 +645,27 @@ func memberPath( name string ) ( result string , ok bool ) {
 		return
 	}
 	switch trimmed {
-	case manifestName , databaseName , docsName , configName , keyName , storageName:
+	case manifestName , databaseName , docsName , configName , keyName , storageName , controlName , instancesDir:
 		result , ok = trimmed , true
 		return
 	}
 	if strings.HasPrefix( trimmed , storageName + "/" ) {
 		result , ok = trimmed , true
+		return
 	}
+	// instances/<iid>, instances/<iid>/app.db, instances/<iid>/docs.db,
+	// instances/<iid>/storage/...
+	parts := strings.SplitN( trimmed , "/" , 4 )
+	if parts[ 0 ] != instancesDir || len( parts ) < 2 || instances.ValidIID( parts[ 1 ] ) == false { return }
+	switch {
+	case len( parts ) == 2:
+		ok = true
+	case len( parts ) == 3:
+		ok = parts[ 2 ] == databaseName || parts[ 2 ] == docsName || parts[ 2 ] == storageName
+	default:
+		ok = parts[ 2 ] == storageName
+	}
+	if ok { result = trimmed }
 	return
 }
 
@@ -566,8 +734,21 @@ func readManifest( staging string ) ( manifest Manifest , err error ) {
 		err = fmt.Errorf( "this backup is at schema version %d and this build only knows %d -- it came from a newer version of this app; upgrade first" , manifest.SchemaVersion , db.LatestSchemaVersion() )
 		return
 	}
-	if _ , stat_err := os.Stat( filepath.Join( staging , databaseName ) ); stat_err != nil {
-		err = errors.New( "this backup has no app.db in it" )
+	needed := databaseName
+	if manifest.Format >= 2 { needed = controlName }
+	if _ , stat_err := os.Stat( filepath.Join( staging , needed ) ); stat_err != nil {
+		err = fmt.Errorf( "this backup has no %s in it" , needed )
+		return
+	}
+	for _ , iid := range manifest.Instances {
+		if instances.ValidIID( iid ) == false {
+			err = fmt.Errorf( "this backup names an instance %q that cannot be one" , iid )
+			return
+		}
+		if _ , stat_err := os.Stat( filepath.Join( staging , instancesDir , iid , databaseName ) ); stat_err != nil {
+			err = fmt.Errorf( "this backup lists instance %s but does not hold its database" , iid )
+			return
+		}
 	}
 	return
 }
@@ -601,18 +782,24 @@ func findKey( manifest Manifest , staging string , cfg *config.Config , key_file
 
 // checkDocs opens a staged docs.db, which also brings an older one's schema up
 // to date, and closes it again. A backup without one passes: it is from
-// before there were any documents.
+// before there were any documents, or of an instance that had none.
 func checkDocs( staged string ) ( err error ) {
-	if _ , stat_err := os.Stat( staged ); stat_err != nil { return }
-	docs , err := docstore.Open( staged )
-	if err != nil { return }
-	if err = docs.Ping(); err != nil {
-		docs.Close()
-		return
+	err = docstore.Check( staged )
+	return
+}
+
+// snapshotDocs copies an instance's docs.db, consistently, to out. An
+// instance with no docs.db yet copies nothing.
+func snapshotDocs( instance_dir string , out string ) ( err error ) {
+	if err = docstore.Snapshot( docstore.PathIn( instance_dir ) , out ); errors.Is( err , fs.ErrNotExist ) {
+		err = nil
 	}
-	err = docs.Close()
-	os.Remove( staged + "-wal" )
-	os.Remove( staged + "-shm" )
+	return
+}
+
+func fileExists( name string ) ( result bool ) {
+	_ , err := os.Stat( name )
+	result = err == nil
 	return
 }
 

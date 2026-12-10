@@ -75,10 +75,11 @@ func TestEveryRouteRefusesWithACode( t *testing.T ) {
 			role , _ := op[ "x-required-role" ].( string )
 
 			// No credential: 401 not_authenticated, unless anyone may call it.
-			// The owner's routes answer everyone else 404, so they give
-			// nothing away.
+			// The owner's routes, and the instance admins' (INST-29), answer
+			// everyone else 404, so they give nothing away.
+			hidden := role == "owner" || role == "instance_admin"
 			status , reply := fixture.browser().do( t , method , url , fiber.Map{} )
-			if role == "owner" {
+			if hidden {
 				wantCode( t , what + " with no credential" , status , reply , apidoc.CodeNotFound )
 			} else if public == false {
 				if status != fiber.StatusUnauthorized { t.Errorf( "%s with no credential: %d %v" , what , status , reply ) }
@@ -88,8 +89,8 @@ func TestEveryRouteRefusesWithACode( t *testing.T ) {
 			}
 
 			// An ordinary user's key on an admin's route, a viewer's key writing.
-			if role == "admin" || role == "owner" {
-				want := map[ string ]string{ "admin": apidoc.CodeNotAdmin , "owner": apidoc.CodeNotFound }[ role ]
+			if role == "admin" || hidden {
+				want := map[ string ]string{ "admin": apidoc.CodeNotAdmin , "owner": apidoc.CodeNotFound , "instance_admin": apidoc.CodeNotFound }[ role ]
 				status , reply = fixture.withKey( t , fixture.userKey , method , url , fiber.Map{} )
 				wantCode( t , what + " with a user key" , status , reply , want )
 			}

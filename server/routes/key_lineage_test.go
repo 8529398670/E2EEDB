@@ -10,12 +10,20 @@ import (
 	models "github.com/8529398670/E2EEDB/server/models"
 )
 
+// credentialID is the record id in a credential: <scope>.<id>.<secret>, or
+// <id>.<secret> from before instances.
+func credentialID( credential string ) ( id string ) {
+	parts := strings.Split( credential , "." )
+	if len( parts ) >= 2 { id = parts[ len( parts ) - 2 ] }
+	return
+}
+
 // launder is a leaked key turning itself into ways in that outlive it: a
 // login link signs in a session, and that session makes a second login link
 // and a new API key.
 func launder( t *testing.T , fixture *authFixture ) ( key_id string , session *browser , link string , successor string ) {
 	leaked := issueKey( t , fixture , fixture.alice , models.RoleUser )
-	key_id = strings.SplitN( leaked , "." , 2 )[ 0 ]
+	key_id = credentialID( leaked )
 	// No key makes a link for its own account any more (S9), but a link can
 	// still carry the key that asked for it, so make one as that key would.
 	if status , reply := fixture.withKey( t , leaked , http.MethodPost , "/api/account/login-link" , fiber.Map{} ); status != 403 {

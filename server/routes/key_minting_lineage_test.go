@@ -2,7 +2,6 @@ package routes
 
 import (
 	http "net/http"
-	strings "strings"
 	testing "testing"
 	time "time"
 
@@ -23,7 +22,7 @@ func TestAKeyBornSessionCannotHandOutUntiedWaysIn( t *testing.T ) {
 	fixture := newAuthFixture( t )
 	owner := fixture.signIn( t , fixture.owner.ID )
 	key := issueKey( t , fixture , fixture.owner , models.RoleAdmin )
-	key_id := strings.SplitN( key , "." , 2 )[ 0 ]
+	key_id := credentialID( key )
 	_ , other , err := models.IssueAPIKey( fixture.store , fixture.owner.ID , "ci" , models.RoleAdmin , 0 )
 	if err != nil { t.Fatal( err ) }
 	minted , _ , err := models.IssueLoginLink( fixture.store , fixture.owner.ID , models.LoginLinkOptions{ MaxUses: 1 , TTL: time.Hour , MintedByKey: key_id } )

@@ -46,7 +46,7 @@ func FuzzScopedKeyStaysInside( f *testing.F ) {
 	setup( alice , "/api/collections/private/docs/p1" , fiber.Map{ "body": fakeEnvelope( 0x51 ) } )
 	setup( bob , "/api/collections/shared/docs/b1" , fiber.Map{ "body": fakeEnvelope( 0x62 ) } )
 
-	docs := fixture.handlers.Docs
+	docs := fixture.docs()
 	shared , err := docs.GetCollection( fixture.alice.ID , "shared" )
 	if err != nil { f.Fatal( err ) }
 	private , err := docs.GetCollection( fixture.alice.ID , "private" )

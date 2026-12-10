@@ -4,6 +4,7 @@ import (
 	rand "crypto/rand"
 	base64 "encoding/base64"
 	errors "errors"
+	fmt "fmt"
 	strconv "strconv"
 	time "time"
 
@@ -99,6 +100,16 @@ func ( path docPath ) check() ( refused *refusal ) {
 	return
 }
 
+// docs is the document store of the instance this request is bound to
+// (docstore.For): never another instance's, and none for a control request.
+// A store that cannot be opened panics, which the recover middleware answers
+// with a 500, as security.StoreFrom does for a request bound to nothing.
+func ( handlers *Handlers ) docs( c fiber.Ctx ) ( docs *docstore.Store ) {
+	docs , err := docstore.For( handlers.store( c ) )
+	if err != nil { panic( fmt.Errorf( "the document store: %w" , err ) ) }
+	return
+}
+
 // docOwner is whose documents this request may touch: always the caller's.
 func docOwner( c fiber.Ctx ) ( user_id uint64 ) {
 	user_id = security.UserFrom( c ).ID
@@ -122,7 +133,7 @@ func ( handlers *Handlers ) checkScope( c fiber.Ctx , collection string , write 
 	scope := docScope( c )
 	if scope == nil { return }
 	if refused = handlers.checkScopeRoot( c ); refused != nil { return }
-	inside , err := handlers.Docs.Within( docOwner( c ) , scope.Collection , collection )
+	inside , err := handlers.docs( c ).Within( docOwner( c ) , scope.Collection , collection )
 	switch {
 	case err != nil:
 		refused = internalFailure( err )
@@ -140,7 +151,7 @@ func ( handlers *Handlers ) checkScope( c fiber.Ctx , collection string , write 
 func ( handlers *Handlers ) checkScopeRoot( c fiber.Ctx ) ( refused *refusal ) {
 	scope := docScope( c )
 	if scope == nil { return }
-	entry , err := handlers.Docs.GetCollection( docOwner( c ) , scope.Collection )
+	entry , err := handlers.docs( c ).GetCollection( docOwner( c ) , scope.Collection )
 	switch {
 	case errors.Is( err , docstore.ErrNoCollection ):
 		refused = refuse( fiber.StatusNotFound , "no such collection" )
@@ -182,7 +193,7 @@ func ( handlers *Handlers ) maxDepthFor( c fiber.Ctx ) ( depth int , err error )
 	if depth <= 0 { depth = docstore.DefaultMaxDepth }
 	scope := docScope( c )
 	if scope == nil { return }
-	root_depth , err := handlers.Docs.Depth( docOwner( c ) , scope.Collection )
+	root_depth , err := handlers.docs( c ).Depth( docOwner( c ) , scope.Collection )
 	if err != nil { return }
 	depth = max( depth - root_depth + 1 , 1 )
 	return
@@ -339,17 +350,17 @@ func ( handlers *Handlers ) listCollections( c fiber.Ctx , in *Page ) ( reply *l
 			err = refused
 			return
 		}
-		collections , total , used , count , err = handlers.scopedCollections( owner , scope.Collection , in.Offset , limit )
+		collections , total , used , count , err = handlers.scopedCollections( c , owner , scope.Collection , in.Offset , limit )
 		if err != nil { return }
 	} else {
-		if collections , total , err = handlers.Docs.Collections( owner , in.Offset , limit ); err != nil { return }
-		usage , usage_err := handlers.Docs.Usage( owner )
+		if collections , total , err = handlers.docs( c ).Collections( owner , in.Offset , limit ); err != nil { return }
+		usage , usage_err := handlers.docs( c ).Usage( owner )
 		if usage_err != nil { return nil , usage_err }
 		used , count = usage.Charged() , usage.Docs
 	}
 	var tree_seq *int64
 	if docScope( c ) == nil {
-		seq , seq_err := handlers.Docs.TreeSeq( owner )
+		seq , seq_err := handlers.docs( c ).TreeSeq( owner )
 		if seq_err != nil { return nil , seq_err }
 		tree_seq = &seq
 	}
@@ -381,8 +392,8 @@ func ( handlers *Handlers ) listCollections( c fiber.Ctx , in *Page ) ( reply *l
 // scopedCollections is listCollections for a scoped key: root and the
 // folders under it, root shown at the top level, one page of them, and what
 // their documents use against the share's quota.
-func ( handlers *Handlers ) scopedCollections( owner uint64 , root string , offset int , limit int ) ( page []docstore.Collection , total int , used int64 , count int , err error ) {
-	kept , err := handlers.Docs.CollectionsIn( owner , root )
+func ( handlers *Handlers ) scopedCollections( c fiber.Ctx , owner uint64 , root string , offset int , limit int ) ( page []docstore.Collection , total int , used int64 , count int , err error ) {
+	kept , err := handlers.docs( c ).CollectionsIn( owner , root )
 	if err != nil { return }
 	for index := range kept {
 		entry := &kept[ index ]
@@ -498,7 +509,7 @@ func ( handlers *Handlers ) createCollection( c fiber.Ctx , in *createCollection
 		}
 		change.ByKey = security.APIKeyFrom( c ).ID
 	}
-	entry , create_err := handlers.Docs.CreateCollection( docOwner( c ) , id , change , handlers.docLimitsFor( c ) )
+	entry , create_err := handlers.docs( c ).CreateCollection( docOwner( c ) , id , change , handlers.docLimitsFor( c ) )
 	if create_err != nil {
 		err = handlers.docRefusalFor( c , create_err )
 		return
@@ -544,7 +555,7 @@ func ( handlers *Handlers ) updateCollection( c fiber.Ctx , in *updateCollection
 			return
 		}
 	}
-	entry , update_err := handlers.Docs.UpdateCollection( docOwner( c ) , id , change , handlers.docLimitsFor( c ) )
+	entry , update_err := handlers.docs( c ).UpdateCollection( docOwner( c ) , id , change , handlers.docLimitsFor( c ) )
 	if update_err != nil {
 		err = handlers.docRefusalFor( c , update_err )
 		return
@@ -589,7 +600,7 @@ func ( handlers *Handlers ) deleteCollection( c fiber.Ctx , in *deleteCollection
 		return
 	}
 	options := docstore.DeleteOptions{ IfVersion: in.IfVersion , MaxDocs: handlers.cfg().Docs.Limits().MaxDeleteDocs , Partial: in.Partial , Scope: handlers.docLimitsFor( c ).Scope }
-	deleted , delete_err := handlers.Docs.DeleteCollection( docOwner( c ) , id , options )
+	deleted , delete_err := handlers.docs( c ).DeleteCollection( docOwner( c ) , id , options )
 	if delete_err != nil {
 		err = handlers.docRefusal( delete_err )
 		return
@@ -601,7 +612,7 @@ func ( handlers *Handlers ) deleteCollection( c fiber.Ctx , in *deleteCollection
 	}
 	// The access keys for a folder that is gone go with it, so one can never
 	// reach a later folder that reuses the id.
-	revoked , err := models.RevokeScopedKeys( handlers.Store , docOwner( c ) , deleted.Collections )
+	revoked , err := models.RevokeScopedKeys( handlers.store( c ) , docOwner( c ) , deleted.Collections )
 	for _ , key_id := range revoked {
 		handlers.audit( c , logs.KindAdmin , "api key revoked: its collection was deleted" , fiber.Map{ "key_id": key_id , "collection": id } )
 	}
@@ -661,7 +672,7 @@ func ( handlers *Handlers ) rotateKeys( c fiber.Ctx , in *rotateRequest ) ( repl
 		}
 	}
 	owner := docOwner( c )
-	rotation , stage_err := handlers.Docs.StageRotation( owner , in.Collection , in.Locks )
+	rotation , stage_err := handlers.docs( c ).StageRotation( owner , in.Collection , in.Locks )
 	if stage_err != nil {
 		err = handlers.docRefusal( stage_err )
 		return
@@ -669,7 +680,7 @@ func ( handlers *Handlers ) rotateKeys( c fiber.Ctx , in *rotateRequest ) ( repl
 	reply = &rotateReply{ Started: rotation.Started , Revoked: []string{} , Pending: rotation.Pending }
 	if rotation.Started {
 		handlers.audit( c , logs.KindAdmin , "collection keys rotation started" , fiber.Map{ "collection": in.Collection , "collections": len( rotation.Subtree ) } )
-		revoked , revoke_err := models.RevokeScopedKeys( handlers.Store , owner , rotation.Subtree )
+		revoked , revoke_err := models.RevokeScopedKeys( handlers.store( c ) , owner , rotation.Subtree )
 		for _ , key_id := range revoked {
 			handlers.audit( c , logs.KindAdmin , "api key revoked: its collection's keys are being rotated" , fiber.Map{ "key_id": key_id , "collection": in.Collection } )
 		}
@@ -705,7 +716,7 @@ func ( handlers *Handlers ) commitRotation( c fiber.Ctx , in *collectionPath ) (
 		err = refuse( fiber.StatusForbidden , "an access key cannot rotate keys" )
 		return
 	}
-	ids , commit_err := handlers.Docs.CommitRotation( docOwner( c ) , in.Collection )
+	ids , commit_err := handlers.docs( c ).CommitRotation( docOwner( c ) , in.Collection )
 	if commit_err != nil {
 		err = handlers.docRefusal( commit_err )
 		return
@@ -713,7 +724,7 @@ func ( handlers *Handlers ) commitRotation( c fiber.Ctx , in *collectionPath ) (
 	handlers.audit( c , logs.KindAdmin , "collection keys rotated" , fiber.Map{ "collection": in.Collection , "collections": len( ids ) } )
 	// The start already cut these keys off (each folder was born again);
 	// revoking any left over, a second time, keeps the keys list true.
-	revoked , revoke_err := models.RevokeScopedKeys( handlers.Store , docOwner( c ) , ids )
+	revoked , revoke_err := models.RevokeScopedKeys( handlers.store( c ) , docOwner( c ) , ids )
 	for _ , key_id := range revoked {
 		handlers.audit( c , logs.KindAdmin , "api key revoked: its collection's keys were rotated" , fiber.Map{ "key_id": key_id , "collection": in.Collection } )
 	}
@@ -748,7 +759,7 @@ func ( handlers *Handlers ) abortRotation( c fiber.Ctx , in *collectionPath ) ( 
 		err = refuse( fiber.StatusForbidden , "an access key cannot rotate keys" )
 		return
 	}
-	ids , abort_err := handlers.Docs.AbortRotation( docOwner( c ) , in.Collection )
+	ids , abort_err := handlers.docs( c ).AbortRotation( docOwner( c ) , in.Collection )
 	if abort_err != nil {
 		err = handlers.docRefusal( abort_err )
 		return
@@ -779,18 +790,28 @@ const listBodyBytes = 8 << 20
 // adds each one's ciphertext, so a client can fetch a collection in pages
 // rather than one document at a time.
 //
+// A collection that does not exist is a 404, as GET /api/collections/{id}
+// is: listing an id answers only for a folder the caller has.
+//
 // @route("GET /api/collections/{collection}/docs", summary="A collection's documents", tag="Documents",
-//     description="Live documents by id. Deleted ones are left out; GET /api/changes reports them.",
+//     errors=(404,),
+//     description="Live documents by id. Deleted ones are left out; GET /api/changes reports them. "
+//         "404 when there is no such collection.",
 // )
 func ( handlers *Handlers ) listDocs( c fiber.Ctx , in *listDocsRequest ) ( reply *listDocsReply , err error ) {
 	refused := in.check()
 	if refused == nil { refused = handlers.checkScope( c , in.Collection , false ) }
+	if refused == nil {
+		if _ , found_err := handlers.docs( c ).GetCollection( docOwner( c ) , in.Collection ); found_err != nil {
+			refused = handlers.docRefusal( found_err )
+		}
+	}
 	if refused != nil {
 		err = refused
 		return
 	}
 	with_bodies := in.IncludeBody == "true"
-	docs , total , err := handlers.Docs.List( docOwner( c ) , in.Collection , in.Offset , pageLimit( in.Page ) , with_bodies , listBodyBytes )
+	docs , total , err := handlers.docs( c ).List( docOwner( c ) , in.Collection , in.Offset , pageLimit( in.Page ) , with_bodies , listBodyBytes )
 	if err != nil { return }
 	rows := make( []docListRow , 0 , len( docs ) )
 	for _ , doc := range docs {
@@ -814,7 +835,7 @@ func ( handlers *Handlers ) getDoc( c fiber.Ctx , in *docPath ) ( reply *docWith
 		err = refused
 		return
 	}
-	doc , get_err := handlers.Docs.Get( docOwner( c ) , in.Collection , in.DocID )
+	doc , get_err := handlers.docs( c ).Get( docOwner( c ) , in.Collection , in.DocID )
 	if get_err != nil {
 		err = handlers.docRefusal( get_err )
 		return
@@ -860,7 +881,7 @@ func ( handlers *Handlers ) setDoc( c fiber.Ctx , in *setDocRequest ) ( reply *d
 		return
 	}
 	limits := handlers.docLimitsFor( c )
-	doc , set_err := handlers.Docs.Set( docOwner( c ) , in.Collection , in.DocID , body , in.IfVersion , limits )
+	doc , set_err := handlers.docs( c ).Set( docOwner( c ) , in.Collection , in.DocID , body , in.IfVersion , limits )
 	if set_err != nil {
 		err = handlers.docRefusal( set_err )
 		return
@@ -890,7 +911,7 @@ func ( handlers *Handlers ) deleteDoc( c fiber.Ctx , in *deleteDocRequest ) ( re
 		err = refused
 		return
 	}
-	doc , delete_err := handlers.Docs.Delete( docOwner( c ) , in.Collection , in.DocID , in.IfVersion , handlers.docLimitsFor( c ).Scope )
+	doc , delete_err := handlers.docs( c ).Delete( docOwner( c ) , in.Collection , in.DocID , in.IfVersion , handlers.docLimitsFor( c ).Scope )
 	if delete_err != nil {
 		err = handlers.docRefusal( delete_err )
 		return
@@ -947,7 +968,7 @@ func ( handlers *Handlers ) moveDoc( c fiber.Ctx , in *moveDocRequest ) ( reply 
 		err = refused
 		return
 	}
-	moved , gone , move_err := handlers.Docs.MoveDoc( docOwner( c ) , in.Collection , in.DocID , in.ToCollection , to_id , body , in.IfVersion , handlers.docLimitsFor( c ) )
+	moved , gone , move_err := handlers.docs( c ).MoveDoc( docOwner( c ) , in.Collection , in.DocID , in.ToCollection , to_id , body , in.IfVersion , handlers.docLimitsFor( c ) )
 	if move_err != nil {
 		err = handlers.docRefusal( move_err )
 		return
@@ -987,7 +1008,7 @@ func ( handlers *Handlers ) listChanges( c fiber.Ctx , in *listChangesRequest ) 
 		}
 		root = scope.Collection
 	}
-	changes , more , changes_err := handlers.Docs.ChangesIn( docOwner( c ) , root , in.Since , limit )
+	changes , more , changes_err := handlers.docs( c ).ChangesIn( docOwner( c ) , root , in.Since , limit )
 	if changes_err != nil {
 		err = handlers.docRefusal( changes_err )
 		return
@@ -1024,7 +1045,7 @@ func ( handlers *Handlers ) getKeyring( c fiber.Ctx , in *apidoc.None ) ( reply 
 		err = refused
 		return
 	}
-	keyring , err := handlers.Docs.GetKeyring( docOwner( c ) )
+	keyring , err := handlers.docs( c ).GetKeyring( docOwner( c ) )
 	if errors.Is( err , docstore.ErrNotFound ) {
 		err = refuse( fiber.StatusNotFound , "no keyring" )
 		return
@@ -1079,7 +1100,7 @@ func ( handlers *Handlers ) setKeyring( c fiber.Ctx , in *setKeyringRequest ) ( 
 		err = refused
 		return
 	}
-	keyring , set_err := handlers.Docs.SetKeyring( docOwner( c ) , in.Keyring , in.IfVersion )
+	keyring , set_err := handlers.docs( c ).SetKeyring( docOwner( c ) , in.Keyring , in.IfVersion )
 	if errors.Is( set_err , docstore.ErrTooLarge ) {
 		err = refuse( fiber.StatusBadRequest , "keyring must be 1-" + strconv.Itoa( docstore.KeyringMaxBytes ) + " bytes" )
 		return

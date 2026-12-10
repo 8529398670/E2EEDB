@@ -73,7 +73,7 @@ func TestRevokingOrDeletingEndsWhatTheKeysMade( t *testing.T ) {
 		person := fixture.signIn( t , fixture.alice.ID )
 		// No key reissues a link here (reissueLogin is session-only), but a link
 		// can still carry the key that asked for it: make one as that key would.
-		reissued , _ , err := models.IssueLoginLink( fixture.store , fixture.alice.ID , models.LoginLinkOptions{ MaxUses: 1 , TTL: time.Hour , MintedByKey: strings.SplitN( key , "." , 2 )[ 0 ] } )
+		reissued , _ , err := models.IssueLoginLink( fixture.store , fixture.alice.ID , models.LoginLinkOptions{ MaxUses: 1 , TTL: time.Hour , MintedByKey: credentialID( key ) } )
 		if err != nil { t.Fatalf( "%s: reissue: %v" , how , err ) }
 		as_alice := fixture.browser()
 		if status , _ := as_alice.post( t , "/api/login" , fiber.Map{ "credential": reissued } ); status != fiber.StatusOK { t.Fatalf( "%s: sign-in as Alice: %d" , how , status ) }

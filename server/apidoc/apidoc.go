@@ -29,7 +29,7 @@ const Title = "E2EEDB API"
 const Version = "1.0.0"
 
 // About is the opening paragraph of both files.
-const About = "Every route this server answers, apart from the pages at /login/*, /join/* and /docs/*. Generated from the code by scripts/api_docs.sh: an app's own routes get their docs the same way, and a test fails until they do."
+const About = "Every route this server answers, apart from the pages at /login/*, /join/*, /i/{scope} and /docs/*. Generated from the code by scripts/api_docs.sh: an app's own routes get their docs the same way, and a test fails until they do."
 
 // Access says who may call a route. The zero value is anyone signed in, by a
 // browser session or an API key.
@@ -48,6 +48,9 @@ const (
 // Roles for Op.Role. Empty is any signed-in user.
 const (
 	Admin = "admin"
+	// InstanceAdmin is an instance admin or the owner, from a browser
+	// session: the powers that stay inside one instance (spec INST-29).
+	InstanceAdmin = "instance_admin"
 	Owner = "owner"
 )
 
@@ -197,10 +200,10 @@ var errorMeanings = map[int]string{
 	403: "Not allowed, or a bad csrf_token.",
 	404: "No such thing, or this feature is switched off.",
 	409: "The record has moved on: an undo too late, or a stale edit.",
-	410: "Gone: a sync from before deletes that have since been purged. Start again from 0.",
-	413: "Too large: one document over docs.max_doc_kb, or your documents over docs.quota_mb.",
+	410: "Gone: a sync from before deletes that have since been purged (start again from 0), or an instance that was deleted.",
+	413: "Too large: one document over docs.max_doc_kb, your documents over docs.quota_mb, or over another size or storage limit.",
 	429: "Too many requests.",
-	503: "In maintenance mode. Retry-After says when to try again.",
+	503: "In maintenance mode, or the instance is being restored. Retry-After says when to try again.",
 }
 
 // ErrorReply is the body of every error.

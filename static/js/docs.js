@@ -25,8 +25,8 @@ const Docs = {
   folderNextKeys: new Map(),
   // Opened with an access token: { key , api_key }; null when signed in.
   scope: null,
-  // Who this screen is: me.id when signed in. Names this device's epoch
-  // memory (epochs) for the account.
+  // Who this screen is: /api/me when signed in. Its scope and id name this
+  // device's epoch memory (epochs) for the account.
   me: null,
   // The highest lockbox epochs this device has seen, by collection:
   // { lock , next }. Kept in IndexedDB (epochStore) so a reload remembers;
@@ -193,9 +193,15 @@ const Docs = {
   // again once this device has seen the rotation. A device that never saw it
   // (new, or its storage cleared) cannot tell.
 
+  // Account ids are only unique inside an instance, so an account is named
+  // with its instance too: two instances served from one origin never share
+  // what this device remembers. Epochs kept before instances, under
+  // "user:<id>" alone, are not read: they could be any instance's now, so
+  // this device starts as a new one would.
   epochAccount() {
     if ( this.scope ) return "token:" + DocsCrypto.b64( this.scope.key.id );
-    return this.me && this.me.id !== undefined ? "user:" + this.me.id : null;
+    if ( !this.me || this.me.id === undefined || !this.me.scope ) return null;
+    return "user:" + this.me.scope + ":" + this.me.id;
   },
 
   epochKey( collection ) {

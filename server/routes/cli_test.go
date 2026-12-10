@@ -47,7 +47,7 @@ func TestCLIGetSetRm( t *testing.T ) {
 	if out , err := runCLI( t , path , "" , "get" , "notes/todo" ); err != nil || out != text { t.Fatalf( "get stdin text: %q %v" , out , err ) }
 
 	// The server holds ciphertext.
-	stored , err := fixture.handlers.Docs.Get( fixture.alice.ID , "notes" , "todo" )
+	stored , err := fixture.docs().Get( fixture.alice.ID , "notes" , "todo" )
 	if err != nil || containsText( stored.Body , "line one" ) { t.Fatalf( "stored: %v" , err ) }
 
 	// -json stores JSON as it is; get prints it indented.

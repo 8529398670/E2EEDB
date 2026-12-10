@@ -32,7 +32,8 @@ type readyProbe struct {
 
 // getReady says whether this server can do real work: the database answers,
 // is at the schema this build expects, and can be read with this key, which
-// reading the owner record proves; and docs.db answers at its schema.
+// reading the owner record proves. Each instance's docs.db opens with the
+// instance, on its first request, so it is not part of this probe.
 //
 // It is apart from /api/health on purpose. The container's healthcheck restarts
 // what fails it, so that one touches nothing; this is for a load balancer, or a
@@ -96,12 +97,13 @@ func ( handlers *Handlers ) readyProbe() ( probe *readyProbe ) {
 	return
 }
 
+// databaseReady reads control.db, which every request's sign-in passes
+// through: readiness is the server's, not one instance's.
 func ( handlers *Handlers ) databaseReady() ( ok bool ) {
-	version , err := handlers.Store.SchemaVersion()
+	control := handlers.Instances.Control()
+	version , err := control.SchemaVersion()
 	if err != nil || version != db.LatestSchemaVersion() { return }
-	_ , err = models.OwnerID( handlers.Store )
-	if err != nil { return }
-	// The document store too: it is most of what this app is for.
-	ok = handlers.Docs == nil || handlers.Docs.Ping() == nil
+	_ , err = models.OwnerID( control )
+	ok = err == nil
 	return
 }

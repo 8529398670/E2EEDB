@@ -60,6 +60,7 @@ func TestConnectMakesTheServiceAccountAndItsKey( t *testing.T ) {
 		row := item.( map[ string ]any )
 		want := "person"
 		if row[ "id" ] == float64( user_id ) { want = "service" }
+		if row[ "id" ] == float64( fixture.owner.ID ) { want = models.KindOwner }
 		if row[ "kind" ] != want { t.Fatalf( "%v" , row ) }
 	}
 

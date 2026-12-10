@@ -78,7 +78,7 @@ async function refused( promise ) {
 // A device starting over: no keys held, nothing remembered.
 function freshDevice( Docs , master ) {
   Docs.key = master;
-  Docs.me = { id: 1 };
+  Docs.me = { id: 1 , scope: "aaaaaaaaaaaa" };
   Docs.scope = null;
   Docs.epochs = new Map();
   Docs.epochsFor = null;
@@ -188,6 +188,15 @@ page.sodium.ready.then( async () => {
   await Docs.forgetDevice();
   Docs.forgetKeys();
   check( "a forgotten device takes the old lockbox" , ( await refused( Docs.keyFor( "notes" , false ) ) ) === "" );
+
+  // Account ids are only unique inside an instance: account 1 of another
+  // instance on this origin has a memory of its own.
+  const here = Docs.epochAccount();
+  Docs.me = { id: 1 , scope: "bbbbbbbbbbbb" };
+  check( "another instance's account 1 is another account" , Docs.epochAccount() !== here && Docs.epochAccount() !== null );
+  Docs.me = { id: 1 };
+  check( "no instance, no memory to share" , Docs.epochAccount() === null );
+  Docs.me = { id: 1 , scope: "aaaaaaaaaaaa" };
 
   // New keys for an id start above anything this device saw for it.
   check( "fresh epoch is above the seen one" , C.generateCollectionKey( "n" , Docs.freshEpoch( "notes" ) ).epoch > 100 );

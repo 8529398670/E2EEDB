@@ -275,7 +275,7 @@ func TestItRefusesWhatCannotBeRight( t *testing.T ) {
 	cases := []struct{ name , source , want string }{
 		{ "unknown key" , "// @route(\"GET /a\", summary=\"x\", colour=\"red\")\nfunc ( handlers *Handlers ) a( c fiber.Ctx , in *apidoc.None ) ( out *apidoc.None , err error ) { return }\n" , `bad.go:15: @route(...): unknown key "colour"` },
 		{ "bad access" , "// @route(\"GET /a\", access=EVERYONE)\nfunc ( handlers *Handlers ) a( c fiber.Ctx , in *apidoc.None ) ( out *apidoc.None , err error ) { return }\n" , "access=EVERYONE" },
-		{ "bad role" , "// @route(\"GET /a\", role=Admin)\nfunc ( handlers *Handlers ) a( c fiber.Ctx , in *apidoc.None ) ( out *apidoc.None , err error ) { return }\n" , "role=Admin (ADMIN or OWNER)" },
+		{ "bad role" , "// @route(\"GET /a\", role=Admin)\nfunc ( handlers *Handlers ) a( c fiber.Ctx , in *apidoc.None ) ( out *apidoc.None , err error ) { return }\n" , "role=Admin (ADMIN, INSTANCE_ADMIN or OWNER)" },
 		{ "bad status" , "// @route(\"GET /a\", status=999)\nfunc ( handlers *Handlers ) a( c fiber.Ctx , in *apidoc.None ) ( out *apidoc.None , err error ) { return }\n" , "status=999 is not an HTTP status" },
 		{ "bad errors" , "// @route(\"GET /a\", errors=(404, ok))\nfunc ( handlers *Handlers ) a( c fiber.Ctx , in *apidoc.None ) ( out *apidoc.None , err error ) { return }\n" , `"ok" is not an error status` },
 		{ "errors not a tuple" , "// @route(\"GET /a\", errors=404)\nfunc ( handlers *Handlers ) a( c fiber.Ctx , in *apidoc.None ) ( out *apidoc.None , err error ) { return }\n" , "errors= is a tuple" },

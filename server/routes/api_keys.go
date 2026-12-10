@@ -174,7 +174,7 @@ type apiKeyRow struct {
 	CreatedBy     uint64    `json:"created_by,omitempty" jsonschema_description:"The admin who made this key for its owner. Absent if the owner made it."`
 	CreatedByName string    `json:"created_by_name,omitempty"`
 	Scope         *keyScope `json:"scope,omitempty" jsonschema_description:"Present on a key limited to one collection and the ones under it."`
-	MayMintKeys   bool      `json:"may_mint_keys" jsonschema_description:"Whether this key may make keys for other accounts. Only the owner switches it on."`
+	MayMintKeys   bool      `json:"may_mint_keys" jsonschema_description:"Whether this key may make keys for other accounts. Only the owner, or an instance admin on their own key, switches it on."`
 	MintedByKey   string    `json:"minted_by_key" jsonschema_description:"The key that made this one, or empty. Revoking that key revokes this one."`
 	AgentKey      bool      `json:"agent_key" jsonschema_description:"A short-lived key another key made for itself (POST /api/keys/self/mint), usually an agent on MCP."`
 }
@@ -236,14 +236,14 @@ func onlyLiveKeys( live string , rows []apiKeyRow ) ( kept []apiKeyRow ) {
 // @route("GET /api/keys", summary="Your API keys", tag="API keys", access=SESSION_ONLY, feature="api_keys")
 func ( handlers *Handlers ) listMyAPIKeys( c fiber.Ctx , in *listMyAPIKeysRequest ) ( reply *apiKeysReply , err error ) {
 	user := security.UserFrom( c )
-	keys , err := models.ListAPIKeysForUser( handlers.Store , user.ID )
+	keys , err := models.ListAPIKeysForUser( handlers.store( c ) , user.ID )
 	if err != nil { return }
 	// Most people have no key someone else made, so the names are only loaded
 	// when one is there to be named.
 	names := map[ uint64 ]string{}
 	for _ , key := range keys {
 		if key.CreatedBy == 0 { continue }
-		if names , err = handlers.displayNames(); err != nil { return }
+		if names , err = handlers.displayNames( c ); err != nil { return }
 		break
 	}
 	rows := []apiKeyRow{}
@@ -260,8 +260,8 @@ func ( handlers *Handlers ) listMyAPIKeys( c fiber.Ctx , in *listMyAPIKeysReques
 
 // displayNames is every account's name by id: one pass rather than a GetUser
 // per key, since a bucket read per row is the shape that quietly becomes slow.
-func ( handlers *Handlers ) displayNames() ( names map[ uint64 ]string , err error ) {
-	users , err := models.ListUsers( handlers.Store )
+func ( handlers *Handlers ) displayNames( c fiber.Ctx ) ( names map[ uint64 ]string , err error ) {
+	users , err := models.ListUsers( handlers.store( c ) )
 	if err != nil { return }
 	names = map[ uint64 ]string{}
 	for _ , user := range users {
@@ -313,14 +313,14 @@ func ( handlers *Handlers ) createMyAPIKey( c fiber.Ctx , in *createMyAPIKeyRequ
 	var key *models.APIKey
 	var issue_err error
 	if in.Scope != nil {
-		scope , refused := handlers.checkKeyScope( user.ID , *in.Scope , role )
+		scope , refused := handlers.checkKeyScope( c , user.ID , *in.Scope , role )
 		if refused != nil {
 			err = refused
 			return
 		}
-		credential , key , issue_err = models.IssueScopedAPIKey( handlers.Store , user.ID , in.Name , scope , ttl , models.MintedBy( security.ActorFrom( c ).LineageKey() ) )
+		credential , key , issue_err = models.IssueScopedAPIKey( handlers.store( c ) , user.ID , in.Name , scope , ttl , models.MintedBy( security.ActorFrom( c ).LineageKey() ) )
 	} else {
-		credential , key , issue_err = models.IssueAPIKey( handlers.Store , user.ID , in.Name , role , ttl , models.MintedBy( security.ActorFrom( c ).LineageKey() ) )
+		credential , key , issue_err = models.IssueAPIKey( handlers.store( c ) , user.ID , in.Name , role , ttl , models.MintedBy( security.ActorFrom( c ).LineageKey() ) )
 	}
 	switch {
 	case errors.Is( issue_err , models.ErrParentKeyDead ):
@@ -351,7 +351,7 @@ func ( handlers *Handlers ) createMyAPIKey( c fiber.Ctx , in *createMyAPIKeyRequ
 
 // checkKeyScope checks a requested scope: a collection of the caller's that
 // exists, read or write access, and no admin role alongside it.
-func ( handlers *Handlers ) checkKeyScope( user_id uint64 , request keyScope , role string ) ( scope models.KeyScope , refused *refusal ) {
+func ( handlers *Handlers ) checkKeyScope( c fiber.Ctx , user_id uint64 , request keyScope , role string ) ( scope models.KeyScope , refused *refusal ) {
 	if role != models.RoleUser {
 		refused = refuse( fiber.StatusBadRequest , "a scoped key is always role user" )
 		return
@@ -360,7 +360,7 @@ func ( handlers *Handlers ) checkKeyScope( user_id uint64 , request keyScope , r
 		refused = refuse( fiber.StatusBadRequest , "scope.collection must be a collection id" )
 		return
 	}
-	entry , err := handlers.Docs.GetCollection( user_id , request.Collection )
+	entry , err := handlers.docs( c ).GetCollection( user_id , request.Collection )
 	if err != nil {
 		refused = handlers.docRefusal( err )
 		return
@@ -373,7 +373,7 @@ func ( handlers *Handlers ) checkKeyScope( user_id uint64 , request keyScope , r
 		return
 	}
 	// Mid-rotation, the keys a token would carry are about to go.
-	rotating , err := handlers.Docs.InRotation( user_id , request.Collection )
+	rotating , err := handlers.docs( c ).InRotation( user_id , request.Collection )
 	if err == nil && rotating { err = docstore.ErrRotating }
 	if err != nil {
 		refused = handlers.docRefusal( err )
@@ -409,7 +409,7 @@ func ( handlers *Handlers ) createAPIKeyForUser( c fiber.Ctx , in *createUserAPI
 	}
 
 	actor := security.UserFrom( c )
-	credential , key , issue_err := models.IssueAPIKeyFor( handlers.Store , actor.ID , in.UserID , in.Name , keyRole( in.Role ) , ttl , models.MintedBy( security.ActorFrom( c ).LineageKey() ) )
+	credential , key , issue_err := models.IssueAPIKeyFor( handlers.store( c ) , actor.ID , in.UserID , in.Name , keyRole( in.Role ) , ttl , models.MintedBy( security.ActorFrom( c ).LineageKey() ) )
 	switch {
 	case errors.Is( issue_err , models.ErrParentKeyDead ):
 		err = refuse( fiber.StatusForbidden , issue_err.Error() )
@@ -472,12 +472,12 @@ func ( handlers *Handlers ) renameKey( c fiber.Ctx , in *renameAPIKeyRequest , o
 		err = refuse( fiber.StatusBadRequest , "name must be 1-80 characters" )
 		return
 	}
-	key , get_err := models.GetAPIKey( handlers.Store , in.KeyID )
+	key , get_err := models.GetAPIKey( handlers.store( c ) , in.KeyID )
 	if get_err != nil || ( own_only && key.UserID != security.UserFrom( c ).ID ) {
 		err = refuse( fiber.StatusNotFound , "no such api key" )
 		return
 	}
-	rename_err := models.RenameAPIKey( handlers.Store , key.ID , security.UserFrom( c ).ID , in.Name , in.Expect )
+	rename_err := models.RenameAPIKey( handlers.store( c ) , key.ID , security.UserFrom( c ).ID , in.Name , in.Expect )
 	var stale *models.RenameConflictError
 	switch {
 	case errors.As( rename_err , &stale ):
@@ -531,12 +531,12 @@ func ( handlers *Handlers ) setKeyExpiry( c fiber.Ctx , in *apiKeyExpiryRequest 
 		return
 	}
 	actor := security.UserFrom( c )
-	found , get_err := models.GetAPIKey( handlers.Store , in.KeyID )
+	found , get_err := models.GetAPIKey( handlers.store( c ) , in.KeyID )
 	if get_err != nil || ( own_only && found.UserID != actor.ID ) {
 		err = refuse( fiber.StatusNotFound , "no such api key" )
 		return
 	}
-	key , set_err := models.SetAPIKeyExpiry( handlers.Store , found.ID , actor.ID , ttl )
+	key , set_err := models.SetAPIKeyExpiry( handlers.store( c ) , found.ID , actor.ID , ttl )
 	switch {
 	case errors.Is( set_err , db.ErrNotFound ):
 		err = refuse( fiber.StatusNotFound , "no such api key" )
@@ -570,12 +570,12 @@ func ( handlers *Handlers ) setKeyExpiry( c fiber.Ctx , in *apiKeyExpiryRequest 
 //
 // @route("POST /api/keys/{key_id}/mint-keys", summary="Let one of your keys make keys",
 //     tag="API keys", access=SESSION_ONLY, feature="api_keys",
-//     description="Owner only, on one of your own admin-role keys. When on, the key may make keys for "
+//     description="The owner or an instance admin, on one of your own admin-role keys. When on, the key may make keys for "
 //         "other accounts (never the owner's) through POST /api/admin/users/{user_id}/keys, list them, and "
 //         "revoke them. Each key it makes records it, and revoking or deleting this key revokes them all.",
 // )
 func ( handlers *Handlers ) setMyAPIKeyMinting( c fiber.Ctx , in *apiKeyMintingRequest ) ( reply *apiKeyRow , err error ) {
-	key , set_err := models.SetAPIKeyMinting( handlers.Store , in.KeyID , security.UserFrom( c ).ID , in.MayMintKeys )
+	key , set_err := models.SetAPIKeyMinting( handlers.store( c ) , in.KeyID , security.UserFrom( c ).ID , in.MayMintKeys )
 	switch {
 	case errors.Is( set_err , db.ErrNotFound ) , errors.Is( set_err , models.ErrAPIKeyNotYours ):
 		err = refuse( fiber.StatusNotFound , "no such api key" )
@@ -637,7 +637,7 @@ func ( handlers *Handlers ) mintKeyForUser( c fiber.Ctx , in *mintKeyRequest ) (
 	}
 	actor := security.ActorFrom( c )
 	ttl := time.Duration( in.ExpiresInDays ) * 24 * time.Hour
-	credential , key , issue_err := models.MintAPIKey( handlers.Store , actor.User.ID , actor.LineageKey() , in.UserID , in.Name , in.Role , ttl )
+	credential , key , issue_err := models.MintAPIKey( handlers.store( c ) , actor.User.ID , actor.LineageKey() , in.UserID , in.Name , in.Role , ttl )
 	switch {
 	case errors.Is( issue_err , models.ErrParentKeyDead ):
 		err = refuse( fiber.StatusForbidden , issue_err.Error() )
@@ -682,16 +682,16 @@ func ( handlers *Handlers ) listUserAPIKeys( c fiber.Ctx , in *userIDPath ) ( re
 		return
 	}
 	actor := security.ActorFrom( c )
-	if refused := actOnRefusal( models.MayActOn( handlers.Store , actor.User.ID , in.UserID ) , "list the keys of" ); refused != nil {
+	if refused := actOnRefusal( models.MayActOn( handlers.store( c ) , actor.User.ID , in.UserID ) , "list the keys of" ); refused != nil {
 		err = refused
 		return
 	}
-	user , get_err := models.GetUser( handlers.Store , in.UserID )
+	user , get_err := models.GetUser( handlers.store( c ) , in.UserID )
 	if get_err != nil {
 		err = refuse( fiber.StatusNotFound , "no such user" )
 		return
 	}
-	keys , err := models.ListAPIKeysForUser( handlers.Store , user.ID )
+	keys , err := models.ListAPIKeysForUser( handlers.store( c ) , user.ID )
 	if err != nil { return }
 	rows := []apiKeyRow{}
 	for _ , key := range keys {
@@ -710,12 +710,12 @@ func ( handlers *Handlers ) listUserAPIKeys( c fiber.Ctx , in *userIDPath ) ( re
 // )
 func ( handlers *Handlers ) revokeMyAPIKey( c fiber.Ctx , in *keyIDPath ) ( reply *okReply , err error ) {
 	user := security.UserFrom( c )
-	key , get_err := models.GetAPIKey( handlers.Store , in.KeyID )
+	key , get_err := models.GetAPIKey( handlers.store( c ) , in.KeyID )
 	if get_err != nil || key.Deleted() || key.UserID != user.ID {
 		err = refuse( fiber.StatusNotFound , "no such api key" )
 		return
 	}
-	if err = models.RevokeAPIKey( handlers.Store , key.ID ); err != nil { return }
+	if err = models.RevokeAPIKey( handlers.store( c ) , key.ID ); err != nil { return }
 	handlers.audit( c , logs.KindAdmin , "api key revoked" , fiber.Map{ "key_id": in.KeyID } )
 	reply = &okReply{ Ok: true }
 	return
@@ -731,12 +731,12 @@ func ( handlers *Handlers ) revokeMyAPIKey( c fiber.Ctx , in *keyIDPath ) ( repl
 // )
 func ( handlers *Handlers ) deleteMyAPIKey( c fiber.Ctx , in *keyIDPath ) ( reply *okReply , err error ) {
 	user := security.UserFrom( c )
-	key , get_err := models.GetAPIKey( handlers.Store , in.KeyID )
+	key , get_err := models.GetAPIKey( handlers.store( c ) , in.KeyID )
 	if get_err != nil || key.UserID != user.ID {
 		err = refuse( fiber.StatusNotFound , "no such api key" )
 		return
 	}
-	if delete_err := models.DeleteAPIKey( handlers.Store , key.ID , user.ID ); delete_err != nil {
+	if delete_err := models.DeleteAPIKey( handlers.store( c ) , key.ID , user.ID ); delete_err != nil {
 		err = deleteKeyRefusal( delete_err )
 		return
 	}
@@ -753,7 +753,7 @@ func ( handlers *Handlers ) deleteMyAPIKey( c fiber.Ctx , in *keyIDPath ) ( repl
 // )
 func ( handlers *Handlers ) restoreMyAPIKey( c fiber.Ctx , in *keyIDPath ) ( reply *apiKeyRow , err error ) {
 	user := security.UserFrom( c )
-	key , get_err := models.GetAPIKey( handlers.Store , in.KeyID )
+	key , get_err := models.GetAPIKey( handlers.store( c ) , in.KeyID )
 	if get_err != nil || key.UserID != user.ID {
 		err = refuse( fiber.StatusNotFound , "no such api key" )
 		return
@@ -773,7 +773,7 @@ func ( handlers *Handlers ) restoreAnyAPIKey( c fiber.Ctx , in *keyIDPath ) ( re
 }
 
 func ( handlers *Handlers ) restoreKey( c fiber.Ctx , key_id string , actor *models.User ) ( reply *apiKeyRow , err error ) {
-	key , restore_err := models.RestoreAPIKey( handlers.Store , key_id , actor.ID , actor.IsAdmin() )
+	key , restore_err := models.RestoreAPIKey( handlers.store( c ) , key_id , actor.ID , actor.IsAdmin() )
 	if restore_err != nil {
 		err = restoreRefusal( restore_err )
 		return
@@ -811,9 +811,9 @@ func deleteKeyRefusal( delete_err error ) ( err error ) {
 //     tag="API keys", access=SESSION_ONLY, role=ADMIN, feature="api_keys",
 // )
 func ( handlers *Handlers ) listAllAPIKeys( c fiber.Ctx , in *listAllAPIKeysRequest ) ( reply *apiKeysReply , err error ) {
-	keys , err := models.ListAPIKeys( handlers.Store )
+	keys , err := models.ListAPIKeys( handlers.store( c ) )
 	if err != nil { return }
-	names , err := handlers.displayNames()
+	names , err := handlers.displayNames( c )
 	if err != nil { return }
 	rows := []apiKeyRow{}
 	for _ , key := range keys {
@@ -847,18 +847,18 @@ func ( handlers *Handlers ) revokeAnyAPIKey( c fiber.Ctx , in *keyIDPath ) ( rep
 		err = refused
 		return
 	}
-	key , get_err := models.GetAPIKey( handlers.Store , in.KeyID )
+	key , get_err := models.GetAPIKey( handlers.store( c ) , in.KeyID )
 	if get_err != nil {
 		err = refuse( fiber.StatusNotFound , "no such api key" )
 		return
 	}
 	if security.ActorFrom( c ).ViaAPIKey() {
-		if owner_id , owner_err := models.OwnerID( handlers.Store ); owner_err != nil || owner_id == key.UserID {
+		if owner_id , owner_err := models.OwnerID( handlers.store( c ) ); owner_err != nil || owner_id == key.UserID {
 			err = refuse( fiber.StatusForbidden , "the owner's keys cannot be minted or revoked this way" ).coded( apidoc.CodeOwnerProtected )
 			return
 		}
 	}
-	if revoke_err := models.RevokeAPIKeyAs( handlers.Store , key.ID , security.UserFrom( c ).ID ); revoke_err != nil {
+	if revoke_err := models.RevokeAPIKeyAs( handlers.store( c ) , key.ID , security.UserFrom( c ).ID ); revoke_err != nil {
 		err = deleteKeyRefusal( revoke_err )
 		return
 	}
@@ -875,7 +875,7 @@ func ( handlers *Handlers ) revokeAnyAPIKey( c fiber.Ctx , in *keyIDPath ) ( rep
 //     tag="API keys", access=SESSION_ONLY, role=ADMIN, feature="api_keys",
 // )
 func ( handlers *Handlers ) deleteAnyAPIKey( c fiber.Ctx , in *keyIDPath ) ( reply *okReply , err error ) {
-	if delete_err := models.DeleteAPIKey( handlers.Store , in.KeyID , security.UserFrom( c ).ID ); delete_err != nil {
+	if delete_err := models.DeleteAPIKey( handlers.store( c ) , in.KeyID , security.UserFrom( c ).ID ); delete_err != nil {
 		err = deleteKeyRefusal( delete_err )
 		return
 	}
@@ -902,7 +902,7 @@ func ( rotatedKeyReply ) APIName() ( name string ) { name = "RotatedKey"; return
 // )
 func ( handlers *Handlers ) rotateSelf( c fiber.Ctx , in *apidoc.None ) ( reply *rotatedKeyReply , err error ) {
 	actor := security.ActorFrom( c )
-	credential , key , rotate_err := models.RotateAPIKey( handlers.Store , actor.KeyID() )
+	credential , key , rotate_err := models.RotateAPIKey( handlers.store( c ) , actor.KeyID() )
 	if rotate_err != nil {
 		err = refuse( fiber.StatusBadRequest , rotate_err.Error() )
 		return
@@ -926,16 +926,16 @@ func ( handlers *Handlers ) rotateMyAPIKey( c fiber.Ctx , in *keyIDPath ) ( repl
 		return
 	}
 	user := security.UserFrom( c )
-	key , get_err := models.GetAPIKey( handlers.Store , in.KeyID )
+	key , get_err := models.GetAPIKey( handlers.store( c ) , in.KeyID )
 	if get_err != nil || key.Deleted() || key.UserID != user.ID {
 		err = refuse( fiber.StatusNotFound , "no such api key" )
 		return
 	}
-	if owner_id , owner_err := models.OwnerID( handlers.Store ); owner_err != nil || owner_id != user.ID {
+	if owner_id , owner_err := models.OwnerID( handlers.store( c ) ); owner_err != nil || owner_id != user.ID {
 		err = refuse( fiber.StatusForbidden , "only the owner rotates a key from here; any key rotates itself" ).coded( apidoc.CodeOwnerRequired )
 		return
 	}
-	credential , _ , rotate_err := models.RotateAPIKey( handlers.Store , key.ID )
+	credential , _ , rotate_err := models.RotateAPIKey( handlers.store( c ) , key.ID )
 	if rotate_err != nil {
 		err = refuse( fiber.StatusBadRequest , rotate_err.Error() )
 		return
@@ -1007,7 +1007,7 @@ func ( handlers *Handlers ) mintAgentKey( c fiber.Ctx , in *mintAgentKeyRequest 
 			return
 		}
 	}
-	credential , key , issue_err := models.MintAgentKey( handlers.Store , actor.APIKey , name , role , ttl )
+	credential , key , issue_err := models.MintAgentKey( handlers.store( c ) , actor.APIKey , name , role , ttl )
 	switch {
 	case errors.Is( issue_err , models.ErrAgentKeyMints ):
 		err = refuse( fiber.StatusForbidden , issue_err.Error() ).coded( apidoc.CodeKeyMintingOff )
@@ -1049,7 +1049,7 @@ func ( handlers *Handlers ) mintAgentKey( c fiber.Ctx , in *mintAgentKeyRequest 
 // )
 func ( handlers *Handlers ) revokeSelf( c fiber.Ctx , in *apidoc.None ) ( reply *okReply , err error ) {
 	actor := security.ActorFrom( c )
-	if err = models.RevokeAPIKey( handlers.Store , actor.KeyID() ); err != nil { return }
+	if err = models.RevokeAPIKey( handlers.store( c ) , actor.KeyID() ); err != nil { return }
 	handlers.audit( c , logs.KindAdmin , "api key revoked" , fiber.Map{ "key_id": actor.KeyID() , "self": true } )
 	reply = &okReply{ Ok: true }
 	return

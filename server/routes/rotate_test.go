@@ -38,7 +38,7 @@ func ( fail *failCommit ) RoundTrip( request *http.Request ) ( *http.Response , 
 // keyIDOf is the key id a body (an envelope) names.
 func keyIDOf( t *testing.T , fixture *authFixture , collection string , id string ) string {
 	t.Helper()
-	stored , err := fixture.handlers.Docs.Get( fixture.alice.ID , collection , id )
+	stored , err := fixture.docs().Get( fixture.alice.ID , collection , id )
 	if err != nil { t.Fatal( err ) }
 	return string( stored.Body[ 1:17 ] )
 }
@@ -106,7 +106,7 @@ func TestRotateKeys( t *testing.T ) {
 	flaky , _ := client.New( base , api_key , master_text , client.WithHTTPClient( &http.Client{ Transport: fail } ) )
 	half , err := flaky.RotateKeys( ctx , "projects" )
 	if err == nil || fail.failed == false { t.Fatalf( "rotation finished through a dropped commit: %+v" , half ) }
-	if len( half.Revoked ) != 1 || strings.HasPrefix( writer_api , half.Revoked[ 0 ] + "." ) == false { t.Fatalf( "revoked %v, want the writer's key" , half.Revoked ) }
+	if len( half.Revoked ) != 1 || credentialID( writer_api ) != half.Revoked[ 0 ] { t.Fatalf( "revoked %v, want the writer's key" , half.Revoked ) }
 	if half.Docs != 4 { t.Fatalf( "sealed %d documents again, want 4" , half.Docs ) }
 
 	// Half way: documents open (new keys and old), writes take the new
@@ -133,7 +133,7 @@ func TestRotateKeys( t *testing.T ) {
 	if len( rotation.Collections ) != 3 || rotation.Collections[ 0 ] != "projects" || len( rotation.Revoked ) != 0 { t.Fatalf( "rotation: %+v" , rotation ) }
 	if keyIDOf( t , fixture , "projects" , "a" ) == old_projects { t.Fatal( "projects is still sealed with its old keys" ) }
 	if keyIDOf( t , fixture , "top" , "a" ) != old_top { t.Fatal( "top was rotated too" ) }
-	if stored , _ := fixture.handlers.Docs.Get( fixture.alice.ID , "alpha" , "private" ); client.EnvelopeKind( stored.Body ) != client.EnvelopeMaster { t.Fatal( "the private envelope was touched" ) }
+	if stored , _ := fixture.docs().Get( fixture.alice.ID , "alpha" , "private" ); client.EnvelopeKind( stored.Body ) != client.EnvelopeMaster { t.Fatal( "the private envelope was touched" ) }
 	tree , _ := owner.Collections( ctx )
 	for _ , entry := range tree {
 		if entry.NextLock != "" { t.Fatalf( "%s still has a next lockbox" , entry.ID ) }
@@ -158,7 +158,7 @@ func TestRotateKeys( t *testing.T ) {
 	// there now nor seal anything the server takes.
 	if _ , err = writer.Get( ctx , "alpha" , "a" , &back ); err == nil { t.Fatal( "the revoked token still reads" ) }
 	_ , old_keys , _ := client.ParseAccessToken( writer_token )
-	stored , _ := fixture.handlers.Docs.Get( fixture.alice.ID , "projects" , "a" )
+	stored , _ := fixture.docs().Get( fixture.alice.ID , "projects" , "a" )
 	if _ , err = old_keys.Open( "a" , stored.Body ); errors.Is( err , client.ErrWrongKey ) == false { t.Fatalf( "old keys on new ciphertext: %v" , err ) }
 	forged , _ := old_keys.Seal( "forged" , []byte( `{"customer":"forged"}` ) )
 	if status , reply := fixture.withKey( t , api_key , fiber.MethodPost , "/api/collections/projects/docs/forged" , fiber.Map{ "body": base64.StdEncoding.EncodeToString( forged ) } ); status != 409 || reply[ "error" ] != "stale_key" {
@@ -274,7 +274,7 @@ func TestRotationStartCutsOffKeysWithoutRevoking( t *testing.T ) {
 		keys[ id ] = api
 		if status , reply := fixture.withKey( t , api , fiber.MethodGet , "/api/collections/" + id + "/docs" , nil ); status != 200 { t.Fatalf( "before: %d %v" , status , reply ) }
 	}
-	if _ , err := fixture.handlers.Docs.StageRotation( fixture.alice.ID , "root" , map[ string ]string{ "root": shapedLock( "" ) } ); err != nil { t.Fatal( err ) }
+	if _ , err := fixture.docs().StageRotation( fixture.alice.ID , "root" , map[ string ]string{ "root": shapedLock( "" ) } ); err != nil { t.Fatal( err ) }
 	for id , api := range keys {
 		if status , reply := fixture.withKey( t , api , fiber.MethodGet , "/api/collections/" + id + "/docs" , nil ); status != 404 {
 			t.Fatalf( "%s's key after the rotation started: %d %v" , id , status , reply )

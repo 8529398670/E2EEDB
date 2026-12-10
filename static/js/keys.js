@@ -42,8 +42,8 @@ const Keys = {
     // An "admin" entry the server would refuse is worse than no entry at all.
     Dom.show( Dom.get( "key-role-field" ) , me.role !== "viewer" );
     const adminOption = Dom.get( "key-role" ).querySelector( "option[value=admin]" );
-    adminOption.disabled = me.role !== "admin";
-    Dom.show( adminOption , me.role === "admin" );
+    adminOption.disabled = !App.isAdmin( me );
+    Dom.show( adminOption , App.isAdmin( me ) );
     Dom.onSubmit( Dom.get( "create-key-form" ) , this.onCreate.bind( this ) );
     // A collection-scoped key needs that collection's keys, which only the
     // Documents screen holds: the button opens its Share dialog with a picker.
@@ -57,7 +57,7 @@ const Keys = {
     Pager.filter( "keys-table" , "keys-live-only" , { live: true } , () => this.refresh() );
     await this.refresh();
 
-    if ( me.role !== "admin" ) return;
+    if ( !App.isAdmin( me ) || me.scope === "c" ) return;
     Dom.show( Dom.get( "admin-keys-panel" ) , true );
     Dom.onSubmit( Dom.get( "create-user-key-form" ) , this.onCreateFor.bind( this ) );
     Dom.get( "user-key-user" ).addEventListener( "change" , this.onTargetChange.bind( this ) );
@@ -97,7 +97,7 @@ const Keys = {
       Dom.get( "key-name" ).value = "";
       Dom.get( "key-days" ).value = "";
       await this.refresh();
-      if ( this.me.role === "admin" ) await this.refreshAll();
+      if ( App.inInstanceAdmin() ) await this.refreshAll();
     } catch ( error ) {
       App.showError( error.message );
     }
@@ -108,7 +108,7 @@ const Keys = {
   // picks the owner, and a disabled account cannot hold a new key.
   mayMintFor( user ) {
     if ( user.id === this.me.id || user.owner || user.disabled ) return false;
-    return user.role !== "admin" || this.me.is_owner;
+    return App.mayManage( user );
   },
 
   // Every page of accounts, since a picker missing someone looks like a bug.
@@ -133,12 +133,13 @@ const Keys = {
     this.onTargetChange();
   },
 
-  // A key never outranks its account (viewer < user < admin), so only the
+  // A key never outranks its account (viewer < user < admin; an instance
+  // admin's keys are admin keys at most), so only the
   // roles up to the account's own are offered.
   onTargetChange() {
     const target = this.targets.get( Dom.get( "user-key-user" ).value );
     const role = Dom.get( "user-key-role" );
-    const rank = { viewer: 1 , user: 2 , admin: 3 };
+    const rank = { viewer: 1 , user: 2 , admin: 3 , instance_admin: 3 };
     const ceiling = target === undefined ? 2 : rank[ target.role ] || 1;
     role.querySelectorAll( "option" ).forEach( ( option ) => { option.disabled = rank[ option.value ] > ceiling; } );
     if ( rank[ role.value ] > ceiling ) role.value = ceiling >= 2 ? "user" : "viewer";
@@ -246,7 +247,7 @@ const Keys = {
         try {
           await revoke( key.id );
           await Keys.refresh();
-          if ( Keys.me.role === "admin" ) await Keys.refreshAll();
+          if ( App.inInstanceAdmin() ) await Keys.refreshAll();
         } catch ( error ) { App.showError( error.message ); }
       } },
     } );
@@ -315,7 +316,7 @@ const Keys = {
 
   async refreshBoth() {
     await Keys.refresh();
-    if ( Keys.me.role === "admin" ) await Keys.refreshAll();
+    if ( App.inInstanceAdmin() ) await Keys.refreshAll();
   },
 
   // The role, and for a key shared from the Documents screen the one
@@ -335,7 +336,7 @@ const Keys = {
       // owner typed. See the note at the top of dom.js.
       body.appendChild( Dom.el( "tr" , { children: [
         Keys.nameCell( key , ( id , name , expect ) => Api.renameKey( id , name , expect ) ,
-          async () => { if ( Keys.me.role === "admin" ) await Keys.refreshAll(); } ),
+          async () => { if ( App.inInstanceAdmin() ) await Keys.refreshAll(); } ),
         Keys.roleCell( key ),
         Keys.statusCell( key ),
         Dom.el( "td" , { children: [ Dom.when( key.last_used_at , I18n.get( "api_keys.never" ) ) ] } ),

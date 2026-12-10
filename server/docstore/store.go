@@ -1,14 +1,17 @@
 // Package docstore is the end-to-end encrypted document store: a SQLite file
-// (<app dir>/docs.db) apart from the bolt database, holding documents clients
-// encrypted with keys this server never sees.
+// per instance (<app dir>/instances/<iid>/docs.db, beside that instance's
+// app.db), holding documents clients encrypted with keys this server never
+// sees. For gives a request or a job its instance's store.
 //
 // What it stores per document is only what routing and sync need: the account
 // it belongs to, its collection id and its own id, a version, a change sequence
 // number, when it last changed, its size, and the ciphertext. It never parses
 // the ciphertext beyond checking its first byte names the envelope kind (see
 // ValidEnvelope), and it has no key that could open it. That is why this
-// package imports no crypto: the server's own key (server/encryption) has
-// nothing to do here, and rotating it leaves docs.db alone.
+// package seals nothing and opens nothing: the server's own keys
+// (secret.key, an instance's root) have nothing to do here, and rotating or
+// re-sealing them leaves docs.db alone. It reaches the bolt database only to
+// find which instance a request is in (For).
 //
 // SQLite runs in WAL mode, so readers never wait on the writer. Every write is
 // one IMMEDIATE transaction, which takes the write lock up front: the checks a

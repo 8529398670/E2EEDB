@@ -15,6 +15,7 @@ import (
 	config "github.com/8529398670/E2EEDB/server/config"
 	db "github.com/8529398670/E2EEDB/server/db"
 	encryption "github.com/8529398670/E2EEDB/server/encryption"
+	instances "github.com/8529398670/E2EEDB/server/instances"
 	logs "github.com/8529398670/E2EEDB/server/logs"
 	models "github.com/8529398670/E2EEDB/server/models"
 )
@@ -24,16 +25,26 @@ import (
 // any point after it ends with the key and the data matching.
 
 type deployment struct {
-	cfg    *config.Config
-	path   string
-	userID uint64
+	cfg  *config.Config
+	path string
+	// Two instances beside control.db: the first holds a two-factor user,
+	// the second a webhook, control.db a webhook of its own.
+	iids   [2]string
+	users  [2]uint64
 	secret string
 }
 
 // newDeployment is a real config.yaml and secret.key, so that LoadPath can do
-// what it does after a crash, with a database holding a two-factor user and a
-// log with one plain day, one gzipped day and a broken line.
+// what it does after a crash, with control.db and two instances, one holding a
+// two-factor user, and a log with one plain day, one gzipped day and a broken
+// line. Nothing is left open.
 func newDeployment( t *testing.T ) ( result *deployment ) {
+	t.Helper()
+	result = newDeploymentWith( t , true )
+	return
+}
+
+func newDeploymentWith( t *testing.T , encrypt_at_rest bool ) ( result *deployment ) {
 	t.Helper()
 	directory := t.TempDir()
 	config.UseEmbedded( defaultsForTest( t ) , nil )
@@ -42,17 +53,33 @@ func newDeployment( t *testing.T ) ( result *deployment ) {
 	raw , err := os.ReadFile( path )
 	if err != nil { t.Fatal( err ) }
 	edited := strings.Replace( string( raw ) , `app_dir: ""` , `app_dir: "` + filepath.Join( directory , "data" ) + `"` , 1 )
+	if encrypt_at_rest == false {
+		edited = strings.Replace( edited , "encrypt_at_rest: true" , "encrypt_at_rest: false" , 1 )
+	}
 	if err := os.WriteFile( path , []byte( edited ) , 0o600 ); err != nil { t.Fatal( err ) }
 	cfg , err := config.LoadPath( path , true )
 	if err != nil { t.Fatal( err ) }
+	result = &deployment{ cfg: cfg , path: path }
 
-	store , err := db.Open( cfg )
+	manager , err := instances.Open( cfg )
 	if err != nil { t.Fatal( err ) }
-	defer store.Close()
-	user , err := models.CreateUser( store , "Second factor" , models.RoleUser )
-	if err != nil { t.Fatal( err ) }
-	secret , err := models.StartTwoFactorSetup( store , user.ID , cfg.SecretKey )
-	if err != nil { t.Fatal( err ) }
+	defer manager.Close()
+	for index , name := range []string{ "North" , "South" } {
+		instance , create_err := manager.Create( name )
+		if create_err != nil { t.Fatal( create_err ) }
+		result.iids[ index ] = instance.IID
+		store , release , acquire_err := manager.Acquire( instance.IID )
+		if acquire_err != nil { t.Fatal( acquire_err ) }
+		user_name := "Second factor"
+		if index == 1 { user_name = "Other" }
+		user , user_err := models.CreateUser( store , user_name , models.RoleUser )
+		if user_err != nil { t.Fatal( user_err ) }
+		result.users[ index ] = user.ID
+		if index == 0 {
+			if result.secret , user_err = models.StartTwoFactorSetup( store , user.ID ); user_err != nil { t.Fatal( user_err ) }
+		}
+		release()
+	}
 
 	line := func( text string ) ( encoded string ) {
 		sealed , seal_err := encryption.ChaChaEncryptBytes( cfg.SecretKey , []byte( `{"msg":"` + text + `"}` ) )
@@ -69,8 +96,6 @@ func newDeployment( t *testing.T ) ( result *deployment ) {
 	zipped.Close()
 	zipped_file.Close()
 
-	result = &deployment{ cfg: cfg , path: path , userID: user.ID }
-	result.secret = secret
 	return
 }
 
@@ -82,19 +107,29 @@ func defaultsForTest( t *testing.T ) ( raw []byte ) {
 }
 
 // assertWhole checks the deployment as a fresh process would find it: the key
-// on disk opens the database, the two-factor secret and the log.
+// on disk opens control.db and each instance under its own root, and the
+// sealed fields and the log read back.
 func ( d *deployment ) assertWhole( t *testing.T ) ( cfg *config.Config ) {
 	t.Helper()
 	cfg , err := config.LoadPath( d.path , true )
 	if err != nil { t.Fatal( err ) }
-	store , err := db.Open( cfg )
-	if err != nil { t.Fatal( err ) }
-	defer store.Close()
-	if _ , err = models.GetUser( store , d.userID ); err != nil { t.Fatalf( "the key does not open the database: %v" , err ) }
-	user , err := models.GetUser( store , d.userID )
-	if err != nil { t.Fatal( err ) }
-	opened , err := encryption.ChaChaDecryptBase64String( encryption.SubKey( cfg.SecretKey , encryption.PurposeTOTP ) , user.TOTPPending )
-	if err != nil || opened != d.secret { t.Fatalf( "two-factor secret: %q %v" , opened , err ) }
+	manager , err := instances.Open( cfg )
+	if err != nil { t.Fatalf( "the key does not open control.db: %v" , err )  }
+	defer manager.Close()
+	if len( manager.Active() ) != 2 { t.Fatalf( "instances: %+v" , manager.List() ) }
+	for index , iid := range d.iids {
+		store , release , acquire_err := manager.Acquire( iid )
+		if acquire_err != nil { t.Fatalf( "the key does not open instance %s: %v" , iid , acquire_err ) }
+		if store.Root() != instances.Root( cfg.SecretKey , iid ) { t.Fatalf( "instance %s is not under its own root" , iid ) }
+		user , get_err := models.GetUser( store , d.users[ index ] )
+		if get_err != nil { t.Fatalf( "instance %s: %v" , iid , get_err ) }
+		_ = user
+		if index == 0 {
+			opened , open_err := encryption.ChaChaDecryptBase64String( encryption.SubKey( store.Root() , encryption.PurposeTOTP ) , user.TOTPPending )
+			if open_err != nil || opened != d.secret { t.Fatalf( "two-factor secret: %q %v" , opened , open_err ) }
+		}
+		release()
+	}
 
 	reader := logs.New( cfg.Logs , cfg.SecretKey , cfg.EncryptAtRest )
 	for day , wanted := range map[string]string{ "2026-11-01": "plain day" , "2026-10-31": "gzipped day" } {
@@ -107,6 +142,17 @@ func ( d *deployment ) assertWhole( t *testing.T ) ( cfg *config.Config ) {
 	}
 	if config.RotationPending( cfg.AppDir ) { t.Fatal( "the marker is still there" ) }
 	if _ , err := os.Stat( config.RotationDir( cfg.AppDir ) ); err == nil { t.Fatal( "the staging folder is still there" ) }
+	return
+}
+
+// makeBackup opens the deployment, backs it up and closes it again.
+func ( d *deployment ) makeBackup( t *testing.T ) ( made backup.Result ) {
+	t.Helper()
+	manager , err := instances.Open( d.cfg )
+	if err != nil { t.Fatal( err ) }
+	defer manager.Close()
+	made , err = backup.Create( manager , d.cfg , backup.Options{} )
+	if err != nil { t.Fatal( err ) }
 	return
 }
 
@@ -137,11 +183,11 @@ func TestRotationKeepsEverythingReadable( t *testing.T ) {
 
 func TestRotationRefusesARunningServer( t *testing.T ) {
 	d := newDeployment( t )
-	store , err := db.Open( d.cfg )
+	manager , err := instances.Open( d.cfg )
 	if err != nil { t.Fatal( err ) }
-	defer store.Close()
+	defer manager.Close()
 	if _ , err := Run( d.cfg , Options{} ); errors.Is( err , ErrServerRunning ) == false {
-		t.Fatalf( "with the database open: %v" , err )
+		t.Fatalf( "with control.db open: %v" , err )
 	}
 }
 
@@ -158,23 +204,34 @@ func TestAFailureBeforeTheMarkerChangesNothing( t *testing.T ) {
 // The real stops: after the marker, at each point in the swap. Whatever a
 // crash left, the next load finishes it.
 func TestAStopAfterTheMarkerFinishesForward( t *testing.T ) {
-	steps := map[string]func( cfg *config.Config ){
-		"before any rename": func( *config.Config ) {},
-		"after the database only": func( cfg *config.Config ) {
-			directory := config.RotationDir( cfg.AppDir )
-			os.Rename( filepath.Join( directory , "app.db" ) , cfg.DatabasePath )
+	// staged is where a database waits in the rotation folder, and put moves
+	// it to its live path, which is all a half finished swap is.
+	put := func( cfg *config.Config , relative string ) {
+		staged := filepath.Join( config.RotationDir( cfg.AppDir ) , config.RotationDatabases , relative )
+		if err := os.Rename( staged , filepath.Join( cfg.AppDir , relative ) ); err != nil { t.Fatal( err ) }
+	}
+	steps := map[string]func( d *deployment ){
+		"before any rename": func( *deployment ) {},
+		"after control.db only": func( d *deployment ) {
+			put( d.cfg , "control.db" )
 		},
-		"after one log file": func( cfg *config.Config ) {
-			directory := config.RotationDir( cfg.AppDir )
-			os.Rename( filepath.Join( directory , "app.db" ) , cfg.DatabasePath )
-			os.Rename( filepath.Join( directory , "logs" , "2026-11-01.jsonl" ) , filepath.Join( cfg.Logs.Dir , "2026-11-01.jsonl" ) )
+		"after control.db and one instance": func( d *deployment ) {
+			put( d.cfg , "control.db" )
+			put( d.cfg , filepath.Join( "instances" , d.iids[ 0 ] , "app.db" ) )
 		},
-		"after all the data": func( cfg *config.Config ) {
-			config.FinishRotationData( cfg.AppDir , cfg.DatabasePath , filepath.Join( cfg.AppDir , config.LogsDirName ) )
+		"after the databases and one log file": func( d *deployment ) {
+			put( d.cfg , "control.db" )
+			put( d.cfg , filepath.Join( "instances" , d.iids[ 0 ] , "app.db" ) )
+			put( d.cfg , filepath.Join( "instances" , d.iids[ 1 ] , "app.db" ) )
+			directory := config.RotationDir( d.cfg.AppDir )
+			os.Rename( filepath.Join( directory , "logs" , "2026-11-01.jsonl" ) , filepath.Join( d.cfg.Logs.Dir , "2026-11-01.jsonl" ) )
 		},
-		"after the key": func( cfg *config.Config ) {
-			config.FinishRotationData( cfg.AppDir , cfg.DatabasePath , filepath.Join( cfg.AppDir , config.LogsDirName ) )
-			config.FinishRotationKey( cfg.SecretFile )
+		"after all the data": func( d *deployment ) {
+			config.FinishRotationData( d.cfg.AppDir , d.cfg.DatabasePath , filepath.Join( d.cfg.AppDir , config.LogsDirName ) )
+		},
+		"after the key": func( d *deployment ) {
+			config.FinishRotationData( d.cfg.AppDir , d.cfg.DatabasePath , filepath.Join( d.cfg.AppDir , config.LogsDirName ) )
+			config.FinishRotationKey( d.cfg.SecretFile )
 		},
 	}
 	for label , stop := range steps {
@@ -184,7 +241,7 @@ func TestAStopAfterTheMarkerFinishesForward( t *testing.T ) {
 			if _ , err := stage( d.cfg , new_key ); err != nil { t.Fatal( err ) }
 			if err := config.WriteSecret( d.cfg.SecretFile + config.SecretNextSuffix , new_key ); err != nil { t.Fatal( err ) }
 			if err := config.MarkRotation( d.cfg.AppDir ); err != nil { t.Fatal( err ) }
-			stop( d.cfg )
+			stop( d )
 
 			if cfg := d.assertWhole( t ); cfg.SecretKey != new_key { t.Fatal( "did not end on the new key" ) }
 		} )
@@ -238,11 +295,7 @@ func TestTheContainerHalfLeavesTheKeyToTheHost( t *testing.T ) {
 // Every backup from before a rotation still restores, with the retired key.
 func TestABackupFromBeforeARotationRestoresWithTheRetiredKey( t *testing.T ) {
 	d := newDeployment( t )
-	store , err := db.Open( d.cfg )
-	if err != nil { t.Fatal( err ) }
-	made , err := backup.Create( store , d.cfg , backup.Options{} )
-	store.Close()
-	if err != nil { t.Fatal( err ) }
+	made := d.makeBackup( t )
 	time.Sleep( 1100 * time.Millisecond )
 
 	result , err := Run( d.cfg , Options{} )
@@ -254,4 +307,24 @@ func TestABackupFromBeforeARotationRestoresWithTheRetiredKey( t *testing.T ) {
 	if err != nil { t.Fatal( err ) }
 	if restored.Rekeyed == false { t.Fatal( "not moved onto the current key" ) }
 	d.assertWhole( t )
+}
+
+// Each instance is rekeyed from its own old root to its own new root, so a
+// rotation leaves no instance readable under another's key.
+func TestRotationGivesEachInstanceItsOwnNewRoot( t *testing.T ) {
+	d := newDeployment( t )
+	old_key := d.cfg.SecretKey
+	if _ , err := Run( d.cfg , Options{} ); err != nil { t.Fatal( err ) }
+	cfg := d.assertWhole( t )
+	for _ , iid := range d.iids {
+		if instances.Root( cfg.SecretKey , iid ) == instances.Root( old_key , iid ) { t.Fatalf( "instance %s kept its root" , iid ) }
+	}
+	// The old root no longer opens an instance database.
+	stale , err := db.OpenPath( instances.DatabasePath( cfg.AppDir , d.iids[ 0 ] ) , instances.Root( old_key , d.iids[ 0 ] ) , cfg.EncryptAtRest )
+	if err == nil {
+		defer stale.Close()
+		if cfg.EncryptAtRest {
+			if _ , list_err := models.ListUsers( stale ); list_err == nil { t.Fatal( "the retired root still reads an instance" ) }
+		}
+	}
 }

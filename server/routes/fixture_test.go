@@ -17,6 +17,7 @@ import (
 	db "github.com/8529398670/E2EEDB/server/db"
 	docstore "github.com/8529398670/E2EEDB/server/docstore"
 	encryption "github.com/8529398670/E2EEDB/server/encryption"
+	instances "github.com/8529398670/E2EEDB/server/instances"
 	models "github.com/8529398670/E2EEDB/server/models"
 	security "github.com/8529398670/E2EEDB/server/security"
 	static "github.com/8529398670/E2EEDB/server/static"
@@ -43,6 +44,26 @@ type authFixture struct {
 	handlers *Handlers
 }
 
+// testInstance opens a server for a test the way main.go does: control.db and
+// one instance, whose database is store and whose owner seat is owner.
+// AppDir is the test's own folder when cfg does not name one.
+func testInstance( t testing.TB , cfg *config.Config ) ( manager *instances.Manager , store *db.Store , owner *models.User ) {
+	t.Helper()
+	if cfg.AppDir == "" { cfg.AppDir = filepath.Dir( cfg.DatabasePath ) }
+	manager , err := instances.Open( cfg )
+	if err != nil { t.Fatal( err ) }
+	t.Cleanup( func() { manager.Close() } )
+	instance , err := manager.Create( "Test" )
+	if err != nil { t.Fatal( err ) }
+	store , release , err := manager.Acquire( instance.IID )
+	if err != nil { t.Fatal( err ) }
+	t.Cleanup( release )
+	owner_id , err := models.OwnerID( store )
+	if err != nil { t.Fatal( err ) }
+	if owner , err = models.GetUser( store , owner_id ); err != nil { t.Fatal( err ) }
+	return
+}
+
 // browser is one cookie jar.
 type browser struct {
 	fixture *authFixture
@@ -60,26 +81,25 @@ func newAuthFixture( t testing.TB ) ( fixture *authFixture ) {
 		TwoFactorEnabled: true,
 		SessionTTL:       time.Hour,
 	}
-	store , err := db.Open( cfg )
-	if err != nil { t.Fatal( err ) }
-	t.Cleanup( func() { store.Close() } )
-	owner , _ := models.CreateUser( store , "Owner" , models.RoleAdmin )
-	if _ , err = models.EnsureOwner( store ); err != nil { t.Fatal( err ) }
+	manager , store , owner := testInstance( t , cfg )
 	alice , _ := models.CreateUser( store , "Alice" , models.RoleUser )
 
 	static_server , _ := static.New( fstest.MapFS{ "index.html": { Data: []byte( "index" ) } } )
 	settings := config.NewStaticHolder( cfg )
-	handlers := New( store , settings , security.New( store , settings ) , nil , static_server , "test" )
-	docs , err := docstore.Open( filepath.Join( t.TempDir() , "docs.db" ) )
-	if err != nil { t.Fatal( err ) }
-	t.Cleanup( func() { docs.Close() } )
-	handlers.Docs = docs
+	handlers := New( manager , settings , security.New( manager , settings ) , nil , static_server , "test" )
 	app := fiber.New()
 	// A fuzz target builds one fixture for many runs, so only a plain test
 	// checks replies against the spec.
 	if plain , ok := t.( *testing.T ); ok { app.Use( checkReplies( plain ) ) }
 	handlers.Register( app )
 	fixture = &authFixture{ app: app , store: store , cfg: cfg , owner: owner , alice: alice , handlers: handlers }
+	return
+}
+
+// docs is the test instance's document store, the one its requests use.
+func ( fixture *authFixture ) docs() ( docs *docstore.Store ) {
+	docs , err := docstore.For( fixture.store )
+	if err != nil { panic( err ) }
 	return
 }
 

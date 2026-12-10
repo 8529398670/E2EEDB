@@ -93,7 +93,7 @@ Known limits, by design:
   passphrases offline. Argon2id makes each guess expensive, but a weak
   passphrase is still weak. Use a long one, or never set one: services use the
   raw key and do not need a keyring.
-- **One node.** `docs.db` is SQLite in WAL mode, written by one server process.
+- **One node.** Each instance's `docs.db` is SQLite in WAL mode, written by one server process.
 - **Sharing with write access lets someone add folders.** Whoever holds a
   read/write access key can make folders inside the shared one. They always
   get random ids, and the Go client refuses to write your own documents into
@@ -602,9 +602,15 @@ On the Account screen, make an API key for each service. A key acts as its
 account: it sees that account's documents and no one else's. That holds even
 for an admin's key, since admin rights here only decide who gets in.
 
-Data lives in `~/.config/e2eedb/`: `app.db` (bbolt: accounts, sessions,
-keys) and `docs.db` (SQLite: documents). `manage backup` and the scheduled
-backup include both. `docs:` in `config/config.yaml` sets the largest document
+Data lives in `~/.config/e2eedb/`. `control.db` holds the owner and the list
+of instances; each instance is a folder, `instances/<iid>/`, with its own
+`app.db` (bbolt: accounts, sessions, keys), `docs.db` (SQLite: documents) and
+`storage/`. One instance's accounts and documents are never in the same file
+as another's. A server from before instances kept one `app.db` and one
+`docs.db` in `~/.config/e2eedb/`; its first start moves both into an instance
+of their own. `manage backup` and the scheduled backup hold every instance's
+`app.db` and `docs.db`, and an instance export from the Instances screen holds
+that instance's. `docs:` in `config/config.yaml` sets the largest document
 (`max_doc_kb`), the per-account quota (`quota_mb`, with 128 bytes for each
 tombstone and each deleted folder), how long deletes stay visible to syncing clients
 (`tombstone_days`, `max_tombstones`), how many documents one folder delete
