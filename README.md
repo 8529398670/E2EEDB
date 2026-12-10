@@ -295,6 +295,39 @@ version is its change number, not 1, so a document made again after its
 tombstone was purged starts above every version the old one had, and a stale
 client's `if_version` cannot match it.
 
+## From the shell: get, set, rm
+
+The binary reads and writes one document at a time through the Go client, so
+a script gets the same encryption without writing Go. Plain curl cannot: the
+server only takes and gives back envelopes.
+
+```bash
+e2eedb set notes/todo "buy milk"          # text from an argument
+echo "line two" | e2eedb set notes/todo   # or from stdin, byte for byte
+e2eedb get notes/todo                     # prints the text as it was stored
+e2eedb set -json notes/cfg '{"a":1}'      # JSON stored as it is
+e2eedb rm notes/todo
+```
+
+The address is `COLLECTION/ID`. Text is stored as a JSON string. `get`
+prints a string document exactly, and any other document as indented JSON.
+`-if-version N` on `set` and `rm` makes the write conditional (`0`: only if
+there is no document yet). A failed command exits 1 and says why on stderr.
+
+They read `~/.config/e2eedb/client.yaml`, or the file named by `-config`.
+It holds the master key, so it must be mode 0600 or the command refuses it:
+
+```yaml
+url: https://docs.example.com
+api_key: <an API key from the Account screen>
+master_key: <the account's master key>
+# or, for one shared collection, in place of api_key and master_key:
+# access_token: e2eedb-ck....
+```
+
+The key rotations the client has seen are kept in `client-state.json` beside
+it (`state:` names another file).
+
 ## Crypto format
 
 One format, built from these pieces:

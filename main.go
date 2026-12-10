@@ -30,6 +30,7 @@ import (
 
 	fiber "github.com/gofiber/fiber/v3"
 
+	cli "github.com/8529398670/E2EEDB/cli"
 	assets "github.com/8529398670/E2EEDB/server/assets"
 	bootstrap "github.com/8529398670/E2EEDB/server/bootstrap"
 	config "github.com/8529398670/E2EEDB/server/config"
@@ -138,6 +139,12 @@ func main() {
 				os.Exit( 1 )
 			}
 			return
+		case "get" , "set" , "rm":
+			if err := cli.Run( os.Args[ 1 ] , os.Args[ 2: ] , os.Stdin , os.Stdout ); err != nil {
+				fmt.Fprintf( os.Stderr , "error: %v\n" , err )
+				os.Exit( 1 )
+			}
+			return
 		case "health":
 			if err := healthcheck.Run(); err != nil {
 				fmt.Fprintf( os.Stderr , "unhealthy: %v\n" , err )
@@ -172,6 +179,8 @@ func printUsage( out io.Writer ) {
 	fmt.Fprint( out , manage.UsageText() )
 	fmt.Fprintln( out , "" )
 	fmt.Fprint( out , config.CommandUsageText() )
+	fmt.Fprintln( out , "" )
+	fmt.Fprint( out , cli.UsageText() )
 }
 
 func run() ( err error ) {
