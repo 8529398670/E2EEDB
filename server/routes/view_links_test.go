@@ -27,7 +27,7 @@ func ( fixture *authFixture ) openView( t *testing.T , view_path string ) ( clie
 func TestAViewLinkShowsTheAccountReadOnly( t *testing.T ) {
 	fixture := newAuthFixture( t )
 	alice := fixture.signIn( t , fixture.alice.ID )
-	status , made := send( t , alice , "/api/account/view-links" , fiber.Map{ "label": "for Mum" } )
+	status , made := send( t , alice , "/api/account/view-links" , fiber.Map{ "label": "for Mum" , "show_banner": true } )
 	if status != fiber.StatusOK { t.Fatalf( "%d %v" , status , made ) }
 	view_path , _ := made[ "view_path" ].( string )
 	if strings.HasPrefix( view_path , "/view/" ) == false { t.Fatalf( "%v" , made ) }
@@ -142,4 +142,38 @@ func TestE2EEDBKeepsViewLinksFromKeysAndTheKeyring( t *testing.T ) {
 		t.Fatalf( "a view read the keyring: %d %v" , status , reply )
 	}
 	if status , reply := viewer.do( t , http.MethodGet , "/api/collections?offset=0&limit=10" , nil ); status != fiber.StatusOK { t.Fatalf( "a view listing folders: %d %v" , status , reply ) }
+}
+
+// A link shows its banner and opens without a click only when made to
+// (AUTH-77, AUTH-78). An automatic open of any other link spends nothing.
+func TestAViewLinkOpensOnItsOwnOnlyWhenMadeTo( t *testing.T ) {
+	fixture := newAuthFixture( t )
+	alice := fixture.signIn( t , fixture.alice.ID )
+
+	// The plain link: no banner, and the page must ask.
+	_ , made := send( t , alice , "/api/account/view-links" , fiber.Map{ "label": "plain" } )
+	plain := strings.TrimPrefix( made[ "view_path" ].( string ) , "/view/" )
+	link := made[ "link" ].( map[ string ]any )
+	if link[ "show_banner" ] != false || link[ "auto_open" ] != false { t.Fatalf( "%v" , link ) }
+	if status , reply := fixture.browser().post( t , "/api/view" , fiber.Map{ "credential": plain , "auto": true } ); status != fiber.StatusConflict { t.Fatalf( "auto on a plain link: %d %v" , status , reply ) }
+	_ , listed := alice.do( t , http.MethodGet , "/api/account/view-links" , nil )
+	if uses := listed[ "links" ].( []any )[ 0 ].( map[ string ]any )[ "uses" ]; uses != float64( 0 ) { t.Fatalf( "the refused open spent a use: %v" , uses ) }
+	viewer , status := fixture.openView( t , "/view/" + plain )
+	if status != fiber.StatusOK { t.Fatalf( "open: %d" , status ) }
+	_ , me := viewer.do( t , http.MethodGet , "/api/me" , nil )
+	viewing := me[ "viewing" ].( map[ string ]any )
+	if viewing[ "show_banner" ] != false || viewing[ "label" ] != "" { t.Fatalf( "a link without a banner told the visitor: %v" , viewing ) }
+
+	// Opening on its own needs unlimited uses.
+	if status , reply := send( t , alice , "/api/account/view-links" , fiber.Map{ "auto_open": true , "max_uses": 3 } ); status != fiber.StatusBadRequest { t.Fatalf( "auto_open with a limit: %d %v" , status , reply ) }
+
+	// The link made for both opens with auto, and says so.
+	status , made = send( t , alice , "/api/account/view-links" , fiber.Map{ "label": "both" , "show_banner": true , "auto_open": true } )
+	if status != fiber.StatusOK { t.Fatalf( "%d %v" , status , made ) }
+	both := strings.TrimPrefix( made[ "view_path" ].( string ) , "/view/" )
+	visitor := fixture.browser()
+	if status , reply := visitor.post( t , "/api/view" , fiber.Map{ "credential": both , "auto": true } ); status != fiber.StatusOK { t.Fatalf( "auto open: %d %v" , status , reply ) }
+	_ , me = visitor.do( t , http.MethodGet , "/api/me" , nil )
+	viewing = me[ "viewing" ].( map[ string ]any )
+	if me[ "role" ] != models.RoleViewer || viewing[ "show_banner" ] != true || viewing[ "label" ] != "both" { t.Fatalf( "%v" , me ) }
 }
