@@ -104,9 +104,17 @@ const Docs = {
     return this.key !== null || this.scope !== null;
   },
 
-  // Whether this page may write: always with the master key, and with an
-  // access token only if it carries the write key.
+  // Whether the account may change nothing here: a viewer, or a browser
+  // looking through a view link (me.viewing). The server refuses their
+  // writes anyway; this keeps the buttons away.
+  readOnly() {
+    return !!this.me && ( !!this.me.viewing || this.me.role === "viewer" );
+  },
+
+  // Whether this page may write: with the master key unless read-only, and
+  // with an access token only if it carries the write key.
   canWrite() {
+    if ( this.readOnly() ) return false;
     return this.scope === null || DocsCrypto.canWrite( this.scope.key );
   },
 
@@ -625,11 +633,13 @@ const Docs = {
     const unlocked = this.hasKey();
     Dom.show( Dom.get( "docs-locked" ) , !unlocked );
     Dom.show( Dom.get( "docs-unlocked" ) , unlocked );
-    Dom.show( Dom.get( "docs-passphrase-card" ) , this.key !== null );
+    Dom.show( Dom.get( "docs-passphrase-card" ) , this.key !== null && !this.readOnly() );
+    Dom.show( Dom.get( "docs-generate-button" ) , !this.readOnly() );
     Dom.show( Dom.get( "docs-passphrase-form" ) , !this.keyringBlocked );
     Dom.show( Dom.get( "docs-passphrase-unlock-form" ) , !unlocked && this.keyring !== null );
     Dom.show( Dom.get( "docs-new-button" ) , this.canWrite() );
-    Dom.show( Dom.get( "docs-folder-new" ) , this.scope === null );
+    Dom.show( Dom.get( "docs-folder-new" ) , this.scope === null && !this.readOnly() );
+    Dom.show( Dom.get( "docs-tree-hint" ) , !this.readOnly() );
     if ( this.scope ) {
       const name = DocsTree.nameOf( this.scope.key.collection );
       Dom.text( Dom.get( "docs-unlocked-text" ) , this.say( this.canWrite() ? "docs.scoped_write" : "docs.scoped_read" , { name: name } ) );
@@ -659,7 +669,10 @@ const Docs = {
       // A browser whose way in started with an API key (a link a key made)
       // is kept from the keyring: it unlocks with the master key only.
       const blocked = error.status === 403 && error.payload && error.payload.error === "key_made_session";
-      if ( error.status !== 404 && !blocked ) throw error;
+      // A view link's browser is kept from it too: it unlocks with the
+      // master key only, and sets no passphrase.
+      const viewing = error.status === 403 && this.readOnly();
+      if ( error.status !== 404 && !blocked && !viewing ) throw error;
       this.keyring = null;
       this.keyringBlocked = blocked;
     }
@@ -951,7 +964,7 @@ const Docs = {
   renderPicked() {
     const count = this.picked.size;
     const button = Dom.get( "docs-move-button" );
-    Dom.show( button , count > 0 );
+    Dom.show( button , count > 0 && this.canWrite() );
     Dom.text( button.querySelector( "span" ) , this.say( "docs.move_picked" , { count: count } ) );
     const all = Dom.get( "docs-pick-all" );
     const rows = Dom.get( "docs-table" ).querySelectorAll( "tbody tr[data-id]" ).length;

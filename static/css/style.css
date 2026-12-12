@@ -1052,3 +1052,10 @@ body.drag-on { cursor: grabbing; user-select: none; -webkit-user-select: none; }
 [data-view-only] [data-write] {
   display: none !important;
 }
+
+/* Opened through a view link: app.js marks <html> data-viewing. The cards
+   about how this account signs in carry data-sign-in and go, since the server
+   refuses every one of them with 403 while the browser is only viewing. */
+[data-viewing] [data-sign-in] {
+  display: none !important;
+}

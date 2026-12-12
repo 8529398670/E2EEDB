@@ -29,6 +29,7 @@ var updateAPIDocs = flag.Bool( "update" , false , "rewrite config/api.json, conf
 // too.
 var notDocumented = map[string]bool{
 	"GET /login/*": true,
+	"GET /view/*":  true,
 	"GET /i/:scope": true,
 	"GET /docs/*":  true,
 	"GET /join/*":  true,

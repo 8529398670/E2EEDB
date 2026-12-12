@@ -45,6 +45,12 @@ const (
 	BucketFiles       = "files"
 	// BucketIPNames is what the owner calls an address. See models/ip_name.go.
 	BucketIPNames     = "ip_names"
+	// BucketViewLinks holds read-only links to one account. See models/view_link.go.
+	BucketViewLinks   = "view_links"
+	// BucketMirrors and BucketMirrorLinks keep copies of one account's data
+	// in another. See models/mirror.go.
+	BucketMirrors     = "mirrors"
+	BucketMirrorLinks = "mirror_links"
 	// BucketInstances is the instance registry. Only control.db writes it;
 	// it exists, empty, in every database so all of them have one shape.
 	// See server/instances.
@@ -54,7 +60,7 @@ const (
 	BucketSchema      = "schema"
 )
 
-var bucketNames = []string{ BucketUsers , BucketSessions , BucketLoginTokens , BucketAPIKeys , BucketInviteLinks , BucketSignInChallenges , BucketJobs , BucketWebhooks , BucketWebhookDeliveries , BucketFiles , BucketIPNames , BucketInstances , BucketMeta , BucketSchema }
+var bucketNames = []string{ BucketUsers , BucketSessions , BucketLoginTokens , BucketAPIKeys , BucketInviteLinks , BucketSignInChallenges , BucketJobs , BucketWebhooks , BucketWebhookDeliveries , BucketFiles , BucketIPNames , BucketViewLinks , BucketMirrors , BucketMirrorLinks , BucketInstances , BucketMeta , BucketSchema }
 
 type Store struct {
 	bolt          *bolt.DB

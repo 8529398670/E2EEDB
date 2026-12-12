@@ -99,6 +99,26 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "two_factor",
 		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
 	} , handlers.startTwoFactor , handlers.featureGuards()[ "two_factor" ] , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
+	apidoc.Mount( app , "GET" , "/api/account/view-links" , apidoc.Op{
+		Summary: "Your view links",
+		Tag: "Account",
+		Access: apidoc.SessionOnly,
+		Errors: []int{ 401 , 403 },
+	} , handlers.listMyViewLinks , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
+	apidoc.Mount( app , "POST" , "/api/account/view-links" , apidoc.Op{
+		Summary: "Make a view link to your account",
+		Description: "A link that shows your account to whoever opens it, read-only, with no sign-in. It lasts 7 days and any number of visits unless you say otherwise. The path is shown only now.",
+		Tag: "Account",
+		Access: apidoc.SessionOnly,
+		Errors: []int{ 400 , 401 , 403 },
+	} , handlers.createMyViewLink , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
+	apidoc.Mount( app , "POST" , "/api/account/view-links/{link_id}/revoke" , apidoc.Op{
+		Summary: "Stop one of your view links",
+		Description: "The link stops working, and every view it has open ends.",
+		Tag: "Account",
+		Access: apidoc.SessionOnly,
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.revokeMyViewLink , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
 	apidoc.Mount( app , "GET" , "/api/admin/keys" , apidoc.Op{
 		Summary: "Every key in the app",
 		Tag: "API keys",
@@ -158,6 +178,34 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		MCPHTTP: "Manages API keys, which no MCP tool does.",
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.revokeAnyAPIKey , handlers.featureGuards()[ "api_keys" ] , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "GET" , "/api/admin/mirrors" , apidoc.Op{
+		Summary: "Mirrors between accounts",
+		Description: "Every mirror, or with user_id only those that account is on, with each one's last sync, its report and any error.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		Errors: []int{ 400 , 401 , 403 },
+	} , handlers.listMirrors , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/mirrors" , apidoc.Op{
+		Summary: "Mirror one account's data into another",
+		Description: "Copies what from_user_id makes in the app to to_user_id, and keeps the copies current: new records, changes and deletes follow within about a minute. two_way mirrors to_user_id's back as well; when a record changed on both sides, the later change wins. Records that arrived through a mirror are never mirrored onward. The parts are copy-from's (themes and shortcuts are not mirrored); the refusals are copy-from's, plus 409 when the two accounts already have a mirror. The first sync runs now, and the reply carries its report.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
+	} , handlers.createMirror , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/mirrors/{mirror_id}/delete" , apidoc.Op{
+		Summary: "End a mirror",
+		Description: "The mirror stops. Its copies stay, as ordinary records of the account they are in, unless remove_copies is true.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.deleteMirror , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/mirrors/{mirror_id}/sync" , apidoc.Op{
+		Summary: "Bring a mirror up to date now",
+		Description: "Runs the mirror's sync now and answers with it; the sync also runs on its own every 30 seconds or so.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
+	} , handlers.syncMirror , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "GET" , "/api/admin/theme-defaults" , apidoc.Op{
 		Summary: "Default themes",
 		Description: "The theme list everyone without their own list sees. themes is null while the built-in ones apply.",
@@ -196,6 +244,13 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Role: apidoc.Admin,
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.cancelLoginLink , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/copy-from" , apidoc.Op{
+		Summary: "Copy another account's data into this one",
+		Description: "Copies what from_user_id made in the app (its themes and shortcuts, its files, and the app's own records) to user_id, as new records, in one step: all of it or none. Sessions, API keys, login and invite links, webhooks, the password, the PIN and two-factor are never copied. Themes and shortcuts are copied only to an account with none of its own. 409 when either account is the owner, an owner seat or a service account; the owner rule applies to both accounts. dry_run says what would be copied and writes nothing.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
+	} , handlers.copyUserData , handlers.Guard.RequireAdmin )
 	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/delete" , apidoc.Op{
 		Summary: "Delete an account",
 		Description: "Remove an account for good, with its sessions, login link and API keys.",
@@ -296,6 +351,28 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Feature: "appearance",
 		Errors: []int{ 400 , 401 , 403 , 404 },
 	} , handlers.setUserTheme , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "GET" , "/api/admin/users/{user_id}/view-links" , apidoc.Op{
+		Summary: "An account's view links",
+		Description: "The account's view links, newest first, with what each allows and whether it still opens the account. Revoked and expired ones stay listed for 30 days.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.listUserViewLinks , handlers.Guard.RequireAdmin )
+	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/view-links" , apidoc.Op{
+		Summary: "Make a view link to an account",
+		Description: "A link that shows the account to whoever opens it, read-only, with no sign-in: what the person sees, minus their sign-in settings. It lasts 7 days and any number of visits unless you say otherwise. The owner rule applies; an owner seat and a service account have none. The path is shown only now.",
+		Tag: "Admin",
+		Access: apidoc.SessionOnly,
+		Role: apidoc.Admin,
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
+	} , handlers.createUserViewLink , handlers.Guard.RequireAdmin , handlers.Guard.RequireSession )
+	apidoc.Mount( app , "POST" , "/api/admin/users/{user_id}/view-links/{link_id}/revoke" , apidoc.Op{
+		Summary: "Stop an account's view link",
+		Description: "The link stops working, and every view it has open ends. The owner rule applies.",
+		Tag: "Admin",
+		Role: apidoc.Admin,
+		Errors: []int{ 400 , 401 , 403 , 404 },
+	} , handlers.revokeUserViewLink , handlers.Guard.RequireAdmin )
 	apidoc.MountStream( app , "GET" , "/api/api.json" , apidoc.Op{
 		Summary: "This document",
 		Tag: "Monitoring",
@@ -396,7 +473,7 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 	} , handlers.getHealth )
 	apidoc.Mount( app , "GET" , "/api/keyring" , apidoc.Op{
 		Summary: "Your wrapped master key",
-		Description: "The master key sealed under a key derived from your passphrase (Argon2id), stored as the client wrote it. Useless without the passphrase. 404 when no passphrase has been set. 403 key_made_session for a browser that signed in through a link an API key made, directly or not.",
+		Description: "The master key sealed under a key derived from your passphrase (Argon2id), stored as the client wrote it. Useless without the passphrase. 404 when no passphrase has been set. 403 key_made_session for a browser that signed in through a link an API key made, directly or not; 403 view_only for one looking through a view link.",
 		Tag: "Documents",
 		Access: apidoc.SessionOnly,
 		Errors: []int{ 401 , 403 , 404 },
@@ -802,10 +879,24 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Tag: "Monitoring",
 		Access: apidoc.Public,
 	} , handlers.getReady )
+	apidoc.MountStream( app , "GET" , "/api/screen-changes" , apidoc.Op{
+		Summary: "Hear when what a page shows has changed",
+		Tag: "Account",
+		Access: apidoc.SessionOnly,
+		ReplyType: "text/event-stream",
+		Errors: []int{ 400 , 401 , 403 },
+	} , handlers.streamChanges , handlers.Guard.RequireLogin , handlers.Guard.RequireSession )
 	apidoc.Mount( app , "GET" , "/api/team" , apidoc.Op{
 		Summary: "List team",
 		Description: "People with an active account, a page at a time: id and display name.",
 		Tag: "Account",
 		Errors: []int{ 400 , 401 },
 	} , handlers.listTeam , handlers.Guard.RequireLogin )
+	apidoc.Mount( app , "POST" , "/api/view" , apidoc.Op{
+		Summary: "Open a view link",
+		Description: "Opens the account a view link shows, read-only, in this browser. Any session the browser held ends first. A view never asks for a two-factor code: it can change nothing.",
+		Tag: "Sign-in",
+		Access: apidoc.Public,
+		Errors: []int{ 400 , 403 },
+	} , handlers.redeemViewLink , sameOrigin( loginElsewhere ) )
 }

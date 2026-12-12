@@ -231,3 +231,29 @@ func TestStopWaitsForARunAndGivesUpOnAStuckOne( t *testing.T ) {
 		t.Fatal( "a stopped registry started a run" )
 	}
 }
+
+func TestOnChangeHearsTheStartAndTheEnd( t *testing.T ) {
+	registry , _ := testRegistry( t )
+	var lock sync.Mutex
+	heard := []string{}
+	registry.OnChange = func( name string ) {
+		lock.Lock()
+		defer lock.Unlock()
+		// The record is saved first, so a page reading now sees the change.
+		heard = append( heard , name + " running=" + boolText( row( t , registry , name ).Running ) )
+	}
+	registry.Register( "a" , hour , func() ( note string , err error ) { return } )
+	registry.RunDue( time.Now().UTC() )
+	settle( t , registry )
+	lock.Lock()
+	defer lock.Unlock()
+	if strings.Join( heard , "," ) != "a running=true,a running=false" {
+		t.Fatalf( "heard %v" , heard )
+	}
+}
+
+func boolText( value bool ) ( text string ) {
+	text = "false"
+	if value { text = "true" }
+	return
+}

@@ -1038,7 +1038,8 @@ type keyringReply struct {
 // @route("GET /api/keyring", summary="Your wrapped master key", tag="Documents", errors=(403,404,), access=SESSION_ONLY,
 //     description="The master key sealed under a key derived from your passphrase (Argon2id), stored as the "
 //         "client wrote it. Useless without the passphrase. 404 when no passphrase has been set. 403 "
-//         "key_made_session for a browser that signed in through a link an API key made, directly or not.",
+//         "key_made_session for a browser that signed in through a link an API key made, directly or not; 403 "
+//         "view_only for one looking through a view link.",
 // )
 func ( handlers *Handlers ) getKeyring( c fiber.Ctx , in *apidoc.None ) ( reply *keyringReply , err error ) {
 	if refused := keyringSession( c ); refused != nil {
@@ -1070,8 +1071,17 @@ func ( handlers *Handlers ) getKeyring( c fiber.Ctx , in *apidoc.None ) ( reply 
 // to guess the passphrase, or replace it. Such a browser still opens
 // documents with the raw master key. A link from a person (or a shell) gives
 // a browser that reaches it.
+//
+// A browser looking through a view link gets 403 view_only: the link shows
+// the account to whoever holds it, and the keyring is what a passphrase is
+// guessed against offline.
 func keyringSession( c fiber.Ctx ) ( refused *refusal ) {
-	if session := security.ActorFrom( c ).Session; session != nil && session.MintedByKey != "" {
+	actor := security.ActorFrom( c )
+	if actor.Viewing() {
+		refused = &refusal{ status: fiber.StatusForbidden , message: "view_only" , code: apidoc.CodeViewOnly }
+		return
+	}
+	if session := actor.Session; session != nil && session.MintedByKey != "" {
 		refused = refuse( fiber.StatusForbidden , "key_made_session" )
 	}
 	return

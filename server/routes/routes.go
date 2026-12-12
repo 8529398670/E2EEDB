@@ -16,6 +16,7 @@ import (
 
 	apidoc "github.com/8529398670/E2EEDB/server/apidoc"
 	brand "github.com/8529398670/E2EEDB/server/brand"
+	changes "github.com/8529398670/E2EEDB/server/changes"
 	config "github.com/8529398670/E2EEDB/server/config"
 	db "github.com/8529398670/E2EEDB/server/db"
 	instances "github.com/8529398670/E2EEDB/server/instances"
@@ -55,6 +56,9 @@ type Handlers struct {
 	// /api/me. Empty when the build had no such file.
 	Skill       string
 	SkillCommit string
+	// Changes tells open pages that something they show has changed (one
+	// stream per page, server/changes), set by main.go. Nil tells nobody.
+	Changes *changes.Notifier
 	// Logs is the activity log (server/logs), set by main.go after New. Nil
 	// or switched off, nothing is logged and its routes answer 404
 	// (RequireLogs).
@@ -134,6 +138,9 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 	// confirms. See auth.go and join.go.
 	app.Get( "/login/*" , handlers.ShowLoginPage )
 	app.Get( "/i/:scope" , handlers.ShowInstanceSignIn )
+	// A view link: the ordinary app page, which reads the path and redeems
+	// it (static/js/view_links.js).
+	app.Get( "/view/*" , handlers.ShowViewPage )
 	// /docs/api and /docs/mcp are the readable API and MCP references, for an
 	// app with no app.repo to link to (api_docs_md.go). Any other
 	// /docs/<collection>/<id> is a link to one document: the ordinary app

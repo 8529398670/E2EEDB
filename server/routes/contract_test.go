@@ -26,7 +26,7 @@ func TestMeSaysTheContract( t *testing.T ) {
 	if named , _ := alice[ "instance" ].( map[ string ]any ); named[ "name" ] != nil { t.Fatalf( "a user sees the owner's name for the instance: %v" , alice ) }
 	listed := map[ string ]bool{}
 	for _ , name := range me[ "capabilities" ].( []any ) { listed[ name.( string ) ] = true }
-	wanted := []string{ "viewer_role" , "account_expiry" , "instances" }
+	wanted := []string{ "viewer_role" , "account_expiry" , "instances" , "user_data_copy" , "user_data_mirror" }
 	// Not key_sign_in or instance_admin_sign_in: E2EEDB keeps login links
 	// away from keys (see reissueLogin).
 	wanted = append( wanted , "key_minting" )

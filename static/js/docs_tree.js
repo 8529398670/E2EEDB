@@ -288,8 +288,9 @@ const DocsTree = {
     if ( writable ) entries.push( item( "bi-folder-plus" , "docs.folder_new_inside" , () => this.create( folder.id ) ) );
     if ( writable && !root ) entries.push( item( "bi-pencil" , "docs.folder_rename" , () => this.rename( folder.id ) ) );
     if ( writable && !root ) entries.push( item( "bi-arrow-right-square" , "docs.folder_move" , () => this.moveTo( folder.id ) ) );
-    if ( !scoped ) entries.push( item( "bi-share" , "docs.folder_share" , () => Docs.share( folder.id ) ) );
-    if ( !scoped ) entries.push( item( "bi-arrow-repeat" , folder.next_lock ? "docs.folder_rotate_finish" : "docs.folder_rotate" , () => Docs.rotate( folder.id ) ) );
+    // Sharing makes an access key and rotating writes: neither while read-only.
+    if ( !scoped && !Docs.readOnly() ) entries.push( item( "bi-share" , "docs.folder_share" , () => Docs.share( folder.id ) ) );
+    if ( !scoped && !Docs.readOnly() ) entries.push( item( "bi-arrow-repeat" , folder.next_lock ? "docs.folder_rotate_finish" : "docs.folder_rotate" , () => Docs.rotate( folder.id ) ) );
     if ( writable && !root ) {
       entries.push( Dom.el( "li" , { children: [ Dom.el( "hr" , { class: "dropdown-divider" } ) ] } ) );
       entries.push( item( "bi-trash" , "docs.folder_delete" , () => this.remove( folder.id ) , true ) );
