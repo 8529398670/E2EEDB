@@ -244,3 +244,46 @@ func TestThePortalSignsTheOwnerInOnlyOnceAllowed( t *testing.T ) {
 	if status , reply = send( t , owner , "/api/owner/portal/owner-sign-in" , fiber.Map{ "user_id": service.ID , "on": false } ); status != fiber.StatusOK { t.Fatalf( "off: %d %v" , status , reply ) }
 	if status , reply = fixture.withKey( t , credential , http.MethodPost , path , fiber.Map{} ); status != fiber.StatusForbidden { t.Fatalf( "after off: %d %v" , status , reply ) }
 }
+
+// auth.portal: false closes the portal's routes and refuses its keys, while
+// other keys keep working; true lets the same key back in.
+func TestAuthPortalOffShutsThePortalOutAndBackIn( t *testing.T ) {
+	fixture := newAuthFixture( t )
+	owner := fixture.signIn( t , fixture.owner.ID )
+	credential , reply := connectPortal( t , fixture , owner , fiber.Map{ "days": 30 , "owner_sign_in": true } )
+	service := uint64( reply[ "user_id" ].( float64 ) )
+	path := "/api/portal/owner-login-link"
+	listed := func( me map[ string ]any , capability string ) ( found bool ) {
+		for _ , name := range me[ "capabilities" ].( []any ) { found = found || name == capability }
+		return
+	}
+
+	fixture.cfg.PortalEnabled = false
+	if status , reply := fixture.withKey( t , credential , http.MethodGet , "/api/me" , nil ); status != fiber.StatusUnauthorized { t.Fatalf( "the portal's key still worked: %d %v" , status , reply ) }
+	if status , reply := fixture.withKey( t , credential , http.MethodPost , path , fiber.Map{} ); status != fiber.StatusUnauthorized { t.Fatalf( "owner-login-link: %d %v" , status , reply ) }
+	if status , _ := owner.do( t , http.MethodGet , "/api/owner/portal" , nil ); status != fiber.StatusNotFound { t.Fatalf( "portal status: %d" , status ) }
+	for path , body := range map[ string ]fiber.Map{
+		"/api/owner/portal/connect":       { "days": 30 },
+		"/api/owner/portal/disconnect":    { "user_id": service },
+		"/api/owner/portal/owner-sign-in": { "user_id": service , "on": false },
+	} {
+		if status , _ := send( t , owner , path , body ); status != fiber.StatusNotFound { t.Errorf( "%s: %d" , path , status ) }
+	}
+
+	// A person's key is not the portal's, and keeps working.
+	own , _ , err := models.IssueAPIKey( fixture.store , fixture.owner.ID , "mine" , models.RoleAdmin , 0 )
+	if err != nil { t.Fatal( err ) }
+	status , me := fixture.withKey( t , own , http.MethodGet , "/api/me" , nil )
+	if status != fiber.StatusOK { t.Fatalf( "a person's key: %d %v" , status , me ) }
+	for _ , capability := range []string{ "service_accounts" , "owner_sign_in" , "instance_admin_sign_in" } {
+		if listed( me , capability ) { t.Errorf( "%s is still listed while the portal is off" , capability ) }
+	}
+	if listed( me , "key_minting" ) == false { t.Errorf( "key_minting should stay: %v" , me[ "capabilities" ] ) }
+
+	// Back on: the same key, and nothing was lost.
+	fixture.cfg.PortalEnabled = true
+	status , me = fixture.withKey( t , credential , http.MethodGet , "/api/me" , nil )
+	if status != fiber.StatusOK || me[ "kind" ] != "service" { t.Fatalf( "back on: %d %v" , status , me ) }
+	if listed( me , "service_accounts" ) == false { t.Errorf( "service_accounts missing: %v" , me[ "capabilities" ] ) }
+	if status , reply := fixture.withKey( t , credential , http.MethodPost , path , fiber.Map{} ); status != fiber.StatusOK { t.Fatalf( "owner-login-link back on: %d %v" , status , reply ) }
+}

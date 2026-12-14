@@ -235,6 +235,27 @@ documents nobody changes since are not made secret again: they are sealed
 again so that forgeries under the old write key are refused. In Go,
 `store.RotateKeys( ctx , "projects" )`.
 
+### Moving an account
+
+Moving an account to another instance or server (the Directory's **Move to
+another instance…** in ProjectPortal, or an account export and import) takes
+its keyring, folders and documents along byte for byte. Nothing in them names
+the account or the server, so the person unlocks them on the new side with the
+same passphrase. Three rules hold:
+
+- They go only into an account with no keyring, folders or documents of its
+  own (`409 conflict` otherwise): another keyring could not open them.
+- Folder and document ids are kept, since the encryption is bound to them.
+- Access keys given out for shared folders stay behind: they are credentials
+  of the old account and stop working when it is deleted. Share those folders
+  again from the new account. The move's `not_transferred` list says so
+  (`document_shares`).
+
+The receiving server's document limits apply; documents that do not fit are
+refused, not cut short. A copy between two accounts in one instance still
+leaves documents behind, since a copy would be unreadable under the other
+account's keyring.
+
 ## Go client
 
 ```go

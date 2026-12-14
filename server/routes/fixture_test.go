@@ -78,6 +78,7 @@ func newAuthFixture( t testing.TB ) ( fixture *authFixture ) {
 		SecretKey:        strings.Repeat( "ab" , 32 ),
 		CookieName:       "session",
 		APIKeysEnabled:   true,
+		PortalEnabled:    true,
 		TwoFactorEnabled: true,
 		SessionTTL:       time.Hour,
 	}

@@ -170,6 +170,13 @@ func ( handlers *Handlers ) docLimits() ( limits docstore.Limits ) {
 	return
 }
 
+// DocLimits is docLimits, for the documents an account transfer brings in
+// (docstore.TransferLimits, set in main.go).
+func ( handlers *Handlers ) DocLimits() ( limits docstore.Limits ) {
+	limits = handlers.docLimits()
+	return
+}
+
 // docLimitsFor is docLimits for the caller: a scoped key's writes are also
 // held to what its share may grow to.
 func ( handlers *Handlers ) docLimitsFor( c fiber.Ctx ) ( limits docstore.Limits ) {

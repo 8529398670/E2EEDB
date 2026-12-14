@@ -146,7 +146,11 @@ func sampleValue( key KeySchema ) ( value any ) {
 	case "bool":
 		value = key.Default.( bool ) == false
 	case "int":
-		value = key.Default.( int ) + 1
+		if wide , is_wide := key.Default.( int64 ); is_wide {
+			value = wide + 1
+		} else {
+			value = key.Default.( int ) + 1
+		}
 	case "string":
 		value = key.Default.( string ) + "-changed"
 	case "list":

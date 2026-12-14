@@ -197,6 +197,8 @@ func TestTheContractCheckPassesThePortalsKey( t *testing.T ) {
 	// Admin view links are session-only here, so view_links is not listed.
 	if strings.Contains( output , "view links: view_links is not listed" ) == false { t.Fatalf( "view_links not reported:\n%s" , output ) }
 	if strings.Contains( output , "PASS  mirrors:" ) == false { t.Fatalf( "user_data_mirror not reported:\n%s" , output ) }
+	if strings.Contains( output , "PASS  account transfer:" ) == false { t.Fatalf( "account_transfer not reported:\n%s" , output ) }
+	if strings.Contains( output , "PASS  account move:" ) == false { t.Fatalf( "account_move not reported:\n%s" , output ) }
 	t.Log( output )
 	user_key , _ , err := models.IssueAPIKey( fixture.store , fixture.alice.ID , "script" , models.RoleUser , time.Hour )
 	if err != nil { t.Fatal( err ) }

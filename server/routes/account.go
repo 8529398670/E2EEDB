@@ -32,7 +32,7 @@ type meReply struct {
 	Scope              string                `json:"scope" jsonschema_description:"c for the owner's control session, else the id of the instance this credential belongs to."`
 	Instance           *meInstance           `json:"instance,omitempty" jsonschema_description:"The instance this credential belongs to. Absent in control."`
 	Contract           int                   `json:"contract" jsonschema_description:"Which version of the portal contract this app speaks: the Portal contract section of the webserver skills' SKILL.md."`
-	Capabilities       []string              `json:"capabilities" jsonschema_description:"The optional parts of that contract this app has on now: viewer_role, account_expiry, key_minting, invite_links, service_accounts, key_grants, error_codes, key_rotation, admin_sessions, owner_sign_in, user_theme, instances, user_data_copy, user_data_mirror."`
+	Capabilities       []string              `json:"capabilities" jsonschema_description:"The optional parts of that contract this app has on now: viewer_role, account_expiry, key_minting, invite_links, service_accounts, key_grants, error_codes, key_rotation, admin_sessions, owner_sign_in, user_theme, instances, user_data_copy, user_data_mirror, account_transfer, account_move."`
 	MayMintKeys        bool                  `json:"may_mint_keys,omitempty" jsonschema_description:"API keys only: whether this key may make keys for other accounts." jsonschema_extras:"x-feature=api_keys"`
 	IsOwner            bool                  `json:"is_owner"`
 	Owner              bool                  `json:"owner" jsonschema_description:"Whether this is the owner's account: the same as is_owner, under portal contract v3's name."`
@@ -201,12 +201,12 @@ func ( handlers *Handlers ) capabilities() ( result []string ) {
 	result = append( result , "viewer_role" )
 	result = append( result , "account_expiry" )
 	if keys { result = append( result , "key_minting" ) }
-	if keys { result = append( result , "service_accounts" ) }
+if keys && handlers.cfg().PortalEnabled { result = append( result , "service_accounts" ) }
 	if keys { result = append( result , "key_grants" ) }
 	result = append( result , "error_codes" )
 	if keys { result = append( result , "key_rotation" ) }
 	result = append( result , "admin_sessions" )
-	if keys { result = append( result , "owner_sign_in" ) }
+	if handlers.cfg().PortalOn() { result = append( result , "owner_sign_in" ) }
 	result = append( result , "user_theme" )
 	result = append( result , "instances" )
 	// Not instance_admin_sign_in: it is the portal's key reissuing an
@@ -216,6 +216,8 @@ func ( handlers *Handlers ) capabilities() ( result []string ) {
 	// Not view_links: the portal makes them with its key, and E2EEDB keeps
 	// every way into an account away from keys (see createUserViewLink).
 	result = append( result , "user_data_mirror" )
+	result = append( result , "account_transfer" )
+	result = append( result , "account_move" )
 	return
 }
 

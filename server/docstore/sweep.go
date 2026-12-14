@@ -56,7 +56,8 @@ func ( store *Store ) Sweep( now time.Time , tombstone_days int , max_tombstones
 	owners , err := store.owners()
 	if err != nil { return }
 	for _ , user_id := range owners {
-		if exists( user_id ) { continue }
+		// An account an import is writing documents for is not there yet.
+		if exists( user_id ) || isHeld( store.path , user_id ) { continue }
 		err = store.write( func( tx *sql.Tx ) ( tx_err error ) {
 			for _ , table := range accountTables {
 				if _ , tx_err = tx.Exec( `DELETE FROM `+ table +` WHERE user_id = ?` , user_id ); tx_err != nil { return }
