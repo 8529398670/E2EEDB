@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Holds the Documents screen's key handling (static/js/docs.js) to what the
+// Holds the Documents screen's key handling (static/js/docs_client.js,
+// as docs.js builds the screen on it) to what the
 // Go client does against a dishonest server, with the page's other parts
 // (the folder tree, the API, dialogs) stubbed:
 //
@@ -28,7 +29,6 @@ const Bytes = vm.runInContext( "Uint8Array" , page );
 page.TextEncoder = class { encode( text ) { return new Bytes( Buffer.from( text , "utf8" ) ); } };
 vm.runInContext( fs.readFileSync( path.join( root , "static" , "vendor" , "sodium.js" ) , "utf8" ) , page );
 vm.runInContext( fs.readFileSync( path.join( root , "static" , "js" , "docs_crypto.js" ) , "utf8" ) + "\nglobalThis.DocsCrypto = DocsCrypto;" , page );
-vm.runInContext( fs.readFileSync( path.join( root , "static" , "js" , "docs.js" ) , "utf8" ) + "\nglobalThis.Docs = Docs;" , page );
 page.I18n = { get: ( key ) => key };
 
 // The stubs: a folder tree the test sets, an API that records what is sent,
@@ -57,6 +57,9 @@ page.Api = {
 const asked = [];
 let answer = false;
 page.Dom = { confirm: async ( question ) => { asked.push( question ); return answer; } , toast() {} };
+
+vm.runInContext( fs.readFileSync( path.join( root , "static" , "js" , "docs_client.js" ) , "utf8" ) + "\nglobalThis.DocsClient = DocsClient;" , page );
+vm.runInContext( fs.readFileSync( path.join( root , "static" , "js" , "docs.js" ) , "utf8" ) + "\nglobalThis.Docs = Docs;" , page );
 
 let failed = 0;
 function check( name , ok ) {
@@ -116,7 +119,7 @@ page.sodium.ready.then( async () => {
   freshDevice( Docs , master );
   check( "no keys made without asking" , ( await refused( Docs.sealBody( "diary" , "x" , "{}" ) ) ) === "cancelled" && asked.length === 1 && sent.length === 0 );
   check( "asked about the parent" , asked[ 0 ] === "docs.keys_under_parent_question" );
-  check( "share refuses it" , ( await refused( Docs.prepareShare( "S" ) ) ) === "docs.share_not_owned" && sent.length === 0 );
+  check( "share refuses it" , ( await refused( Docs.prepareShare( "S" ) ) ) === "share_not_owned" && sent.length === 0 );
   answer = true;
   check( "given keys once asked" , ( await refused( Docs.sealBody( "diary" , "x" , "{}" ) ) ) === "" && sent.join() === "update diary" && asked.length === 2 );
 
@@ -127,7 +130,7 @@ page.sodium.ready.then( async () => {
   freshDevice( Docs , master );
   check( "planted keys are not written with unasked" , ( await refused( Docs.sealBody( "diary" , "x" , "{}" ) ) ) === "cancelled" && asked[ 0 ] === "docs.write_shared_question" );
   check( "planted keys marked" , Docs.madeByShare( tree.get( "diary" ) ) );
-  check( "share refuses planted keys" , ( await refused( Docs.prepareShare( "S" ) ) ) === "docs.share_not_owned" && sent.length === 0 );
+  check( "share refuses planted keys" , ( await refused( Docs.prepareShare( "S" ) ) ) === "share_not_owned" && sent.length === 0 );
 
   // Owned all the way down: tagged keys under a sharee's folder are not
   // the owner's, and a folder made inside the sharee's gets no tag.

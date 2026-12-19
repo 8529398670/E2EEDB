@@ -39,6 +39,16 @@ func hasDoc( t *testing.T , store *db.Store , user_id uint64 , collection string
 	return
 }
 
+// feedOf is an account's feed id, which every restore has to change.
+func feedOf( t *testing.T , store *db.Store , user_id uint64 ) ( feed string ) {
+	t.Helper()
+	docs , err := docstore.For( store )
+	if err != nil { t.Fatal( err ) }
+	page , err := docs.Changes( user_id , docstore.ChangesQuery{ Limit: 1 } )
+	if err != nil || page.Feed == "" { t.Fatalf( "feed %q: %v" , page.Feed , err ) }
+	return page.Feed
+}
+
 func TestBackupCarriesEachInstancesDocumentStore( t *testing.T ) {
 	cfg := testConfig( t )
 	manager := openManager( t , cfg )
@@ -47,8 +57,11 @@ func TestBackupCarriesEachInstancesDocumentStore( t *testing.T ) {
 	putDoc( t , north_store , 1 , "notes" , "north" )
 	putDoc( t , south_store , 1 , "notes" , "south" )
 
+	feed := feedOf( t , north_store , 1 )
+
 	made , err := Create( manager , cfg , Options{} )
 	if err != nil { t.Fatal( err ) }
+	if feedOf( t , north_store , 1 ) != feed { t.Fatal( "making a backup changed the feed" ) }
 	names := members( t , made.Path )
 	for _ , iid := range []string{ north , south } {
 		if names[ "instances/" + iid + "/docs.db" ] == false { t.Fatalf( "%s has no docs.db in %v" , iid , names ) }
@@ -72,6 +85,7 @@ func TestBackupCarriesEachInstancesDocumentStore( t *testing.T ) {
 	defer south_release()
 	if hasDoc( t , north_store , 1 , "notes" , "north" ) == false { t.Fatal( "north's document did not come back" ) }
 	if hasDoc( t , north_store , 1 , "notes" , "later" ) { t.Fatal( "a document written after the backup survived the restore" ) }
+	if feedOf( t , north_store , 1 ) == feed { t.Fatal( "the restore kept the feed" ) }
 	if hasDoc( t , north_store , 1 , "notes" , "south" ) || hasDoc( t , south_store , 1 , "notes" , "north" ) {
 		t.Fatal( "one instance's documents came back in another" )
 	}
@@ -83,6 +97,7 @@ func TestAnInstanceRestoreBringsBackItsDocumentStore( t *testing.T ) {
 	manager := openManager( t , cfg )
 	north , north_store , north_release := newInstance( t , manager , "North" )
 	putDoc( t , north_store , 1 , "notes" , "kept" )
+	feed := feedOf( t , north_store , 1 )
 	exported := exportTo( t , manager , cfg , north , false )
 	if members( t , exported )[ "docs.db" ] == false { t.Fatal( "the export has no docs.db" ) }
 	putDoc( t , north_store , 1 , "notes" , "later" )
@@ -95,6 +110,7 @@ func TestAnInstanceRestoreBringsBackItsDocumentStore( t *testing.T ) {
 	store , release , err := manager.Acquire( north )
 	if err != nil { t.Fatal( err ) }
 	defer release()
+	if feedOf( t , store , 1 ) == feed { t.Fatal( "the restore kept the feed" ) }
 	if hasDoc( t , store , 1 , "notes" , "kept" ) == false { t.Fatal( "the exported document did not come back" ) }
 	if hasDoc( t , store , 1 , "notes" , "later" ) { t.Fatal( "a document written after the export survived the restore" ) }
 }
@@ -118,6 +134,8 @@ func TestAFormatOneBackupsDocumentStoreFollowsItsDatabase( t *testing.T ) {
 	body := make( []byte , docstore.EnvelopeMasterMin )
 	body[ 0 ] = docstore.EnvelopeMaster
 	if _ , err = old_docs.Set( legacy.ID , "notes" , "old" , body , nil , docstore.Limits{ MaxDocBytes: 1024 } ); err != nil { t.Fatal( err ) }
+	old_page , err := old_docs.Changes( legacy.ID , docstore.ChangesQuery{ Limit: 1 } )
+	if err != nil { t.Fatal( err ) }
 	staged := filepath.Join( t.TempDir() , "docs.db" )
 	if err = docstore.Snapshot( old_path , staged ); err != nil { t.Fatal( err ) }
 	old_docs.Close()
@@ -144,5 +162,6 @@ func TestAFormatOneBackupsDocumentStoreFollowsItsDatabase( t *testing.T ) {
 	instance_store , release , err := manager.Acquire( iid )
 	if err != nil { t.Fatal( err ) }
 	defer release()
+	if feedOf( t , instance_store , legacy.ID ) == old_page.Feed { t.Fatal( "the restore kept the feed" ) }
 	if hasDoc( t , instance_store , legacy.ID , "notes" , "old" ) == false { t.Fatal( "the document did not follow its account into the instance" ) }
 }

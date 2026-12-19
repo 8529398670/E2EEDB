@@ -73,14 +73,21 @@ func MoveLegacy( legacy_path string , instance_dir string ) ( moved bool , err e
 	return
 }
 
-// Check opens a docs.db that is not in use, which also brings an older one's
-// schema up to date, and closes it again, leaving no WAL behind. A path with
-// nothing there passes: that instance had no documents yet.
+// Check opens a docs.db that is not in use, sees that this build can read
+// it, and closes it again, leaving no WAL behind. A path with nothing there
+// passes: that instance had no documents yet.
 func Check( path string ) ( err error ) {
+	err = whileClosed( path , func( docs *Store ) error { return docs.Ping() } )
+	return
+}
+
+// whileClosed runs fn on the docs.db at path, which is not in use, and
+// leaves no WAL behind.
+func whileClosed( path string , fn func( docs *Store ) error ) ( err error ) {
 	if _ , stat_err := os.Stat( path ); stat_err != nil { return }
 	docs , err := Open( path )
 	if err != nil { return }
-	if err = docs.Ping(); err != nil {
+	if err = fn( docs ); err != nil {
 		docs.Close()
 		return
 	}

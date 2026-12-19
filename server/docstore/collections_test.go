@@ -144,7 +144,7 @@ func TestDeleteSubtree( t *testing.T ) {
 	if got := tree( t , store , 1 )[ "keep" ].Position; got != 0 { t.Fatalf( "keep's position %d" , got ) }
 	if after , _ := store.TreeSeq( 1 ); after <= before { t.Fatalf( "tree seq did not move: %d -> %d" , before , after ) }
 	// Every document became a tombstone the feed reports, each with its own number.
-	changes , _ , _ := store.Changes( 1 , 0 , 100 )
+	changes , _ , _ := changesOf( store , 1 , 0 , 100 )
 	gone := 0
 	for _ , change := range changes {
 		if change.Deleted { gone++ }

@@ -63,6 +63,10 @@ type Doc struct {
 	Deleted    bool
 	Size       int
 	Body       []byte
+	// Repeated: this write or delete was already here, from an earlier send
+	// of the same request, and nothing was written (sentAlready,
+	// deletedAlready).
+	Repeated bool
 }
 
 // Limits are what a write is checked against. QuotaBytes 0 is no quota.
@@ -180,14 +184,65 @@ func readExisting( tx *sql.Tx , user_id uint64 , collection string , id string )
 func ( store *Store ) Set( user_id uint64 , collection string , id string , body []byte , if_version *int64 , limits Limits ) ( doc Doc , err error ) {
 	now := time.Now()
 	err = store.write( func( tx *sql.Tx ) ( tx_err error ) {
-		if tx_err = inScopeTx( tx , user_id , limits.Scope , collection ); tx_err != nil { return }
-		created , tx_err := ensureCollection( tx , user_id , collection , limits , now )
-		if tx_err != nil { return }
-		if tx_err = checkEnvelopeKey( tx , user_id , collection , body ); tx_err != nil { return }
-		if doc , tx_err = setTx( tx , user_id , collection , id , body , if_version , limits , now ); tx_err != nil { return }
-		if created { tx_err = markTree( tx , user_id , collection , doc.Seq ) }
+		doc , tx_err = setOne( tx , user_id , collection , id , body , if_version , limits , now )
 		return
 	} )
+	return
+}
+
+// setOne is all of Set, inside a transaction the caller holds.
+func setOne( tx *sql.Tx , user_id uint64 , collection string , id string , body []byte , if_version *int64 , limits Limits , now time.Time ) ( doc Doc , err error ) {
+	if err = inScopeTx( tx , user_id , limits.Scope , collection ); err != nil { return }
+	if doc , err = sentAlready( tx , user_id , collection , id , body , if_version ); err != nil || doc.Repeated { return }
+	created , err := ensureCollection( tx , user_id , collection , limits , now )
+	if err != nil { return }
+	if err = checkEnvelopeKey( tx , user_id , collection , body ); err != nil { return }
+	if doc , err = setTx( tx , user_id , collection , id , body , if_version , limits , now ); err != nil { return }
+	if created { err = markTree( tx , user_id , collection , doc.Seq ) }
+	return
+}
+
+// sentAlready finds the write a client is sending again because it never got
+// the answer: the condition no longer holds, and the live document is byte
+// for byte the body being sent. Each sealing draws a random nonce, so equal
+// ciphertext is the same write and never a second one that happens to say
+// the same. Once anyone has replaced or deleted the document it no longer
+// matches, and the write is the conflict it always was. A write with no
+// condition, or one that still holds, is an ordinary write.
+func sentAlready( tx *sql.Tx , user_id uint64 , collection string , id string , body []byte , if_version *int64 ) ( doc Doc , err error ) {
+	if if_version == nil { return }
+	doc , err = scanRepeated( tx.QueryRow( `SELECT version , seq , updated_at , size FROM docs
+		WHERE user_id = ? AND collection = ? AND doc_id = ? AND deleted = 0 AND version != ? AND size = ? AND body = ?` ,
+		user_id , collection , id , *if_version , len( body ) , body ) , collection , id )
+	return
+}
+
+// deletedAlready is sentAlready for a delete: the tombstone is one version
+// past the one it was to delete, so the delete of exactly that version is
+// what left it. A tombstone a move left does not count: that document is
+// still alive somewhere else.
+func deletedAlready( tx *sql.Tx , user_id uint64 , collection string , id string , if_version *int64 ) ( doc Doc , err error ) {
+	if if_version == nil { return }
+	doc , err = scanRepeated( tx.QueryRow( `SELECT version , seq , updated_at , size FROM docs
+		WHERE user_id = ? AND collection = ? AND doc_id = ? AND deleted = 1 AND moved = 0 AND version = ?` ,
+		user_id , collection , id , *if_version + 1 ) , collection , id )
+	doc.Deleted = doc.Repeated
+	return
+}
+
+// scanRepeated reads the row sentAlready or deletedAlready looked for. No
+// row leaves doc.Repeated false.
+func scanRepeated( row *sql.Row , collection string , id string ) ( doc Doc , err error ) {
+	var updated int64
+	found := Doc{ Collection: collection , ID: id , Repeated: true }
+	err = row.Scan( &found.Version , &found.Seq , &updated , &found.Size )
+	if errors.Is( err , sql.ErrNoRows ) {
+		err = nil
+		return
+	}
+	if err != nil { return }
+	found.UpdatedAt = fromMillis( updated )
+	doc = found
 	return
 }
 
@@ -254,7 +309,7 @@ func setTx( tx *sql.Tx , user_id uint64 , collection string , id string , body [
 		VALUES ( ? , ? , ? , ? , ? , ? , 0 , ? , ? )
 		ON CONFLICT ( user_id , collection , doc_id ) DO UPDATE SET
 			version = excluded.version , seq = excluded.seq , updated_at = excluded.updated_at ,
-			deleted = 0 , size = excluded.size , body = excluded.body` ,
+			deleted = 0 , size = excluded.size , moved = 0 , body = excluded.body` ,
 		user_id , collection , id , doc.Version , seq , millis( now ) , len( body ) , body )
 	return
 }
@@ -266,10 +321,17 @@ func setTx( tx *sql.Tx , user_id uint64 , collection string , id string , body [
 func ( store *Store ) Delete( user_id uint64 , collection string , id string , if_version *int64 , scope *ScopeRoot ) ( doc Doc , err error ) {
 	now := time.Now()
 	err = store.write( func( tx *sql.Tx ) ( tx_err error ) {
-		if tx_err = inScopeTx( tx , user_id , scope , collection ); tx_err != nil { return }
-		doc , tx_err = deleteTx( tx , user_id , collection , id , if_version , now )
+		doc , tx_err = deleteOne( tx , user_id , collection , id , if_version , scope , now )
 		return
 	} )
+	return
+}
+
+// deleteOne is all of Delete, inside a transaction the caller holds.
+func deleteOne( tx *sql.Tx , user_id uint64 , collection string , id string , if_version *int64 , scope *ScopeRoot , now time.Time ) ( doc Doc , err error ) {
+	if err = inScopeTx( tx , user_id , scope , collection ); err != nil { return }
+	if doc , err = deletedAlready( tx , user_id , collection , id , if_version ); err != nil || doc.Repeated { return }
+	doc , err = deleteTx( tx , user_id , collection , id , if_version , now )
 	return
 }
 
@@ -381,58 +443,98 @@ func scanUsage( row *sql.Row ) ( usage Usage , err error ) {
 	return
 }
 
-// Changes is what changed in an account after change number since, oldest
-// first, deletes included, without bodies; more says another page follows.
-// A client that last synced before tombstones it never saw were purged gets
-// ErrSyncExpired and has to start again from 0 (a client starting from 0 has
-// nothing that a missed delete could leave behind).
-func ( store *Store ) Changes( user_id uint64 , since int64 , limit int ) ( docs []Doc , more bool , err error ) {
-	docs , more , err = store.ChangesIn( user_id , "" , since , limit )
-	return
+// ChangePage is one page of an account's change feed.
+type ChangePage struct {
+	// Feed names the run of change numbers the page is from. It stays the
+	// same until a backup is restored or the account is imported somewhere
+	// (FreshFeeds), and then a client has to start again from 0.
+	Feed string
+	Docs []Doc
+	// More: another page is waiting.
+	More bool
 }
 
-// ChangesIn is Changes limited to the folder root and every folder under it
-// as they are now; root "" is the whole account. A document moved out of the
-// subtree drops out of it without a tombstone.
-func ( store *Store ) ChangesIn( user_id uint64 , root string , since int64 , limit int ) ( docs []Doc , more bool , err error ) {
-	if since > 0 {
-		var horizon int64
-		err = store.read.QueryRow( `SELECT horizon FROM counters WHERE user_id = ?` , user_id ).Scan( &horizon )
-		if errors.Is( err , sql.ErrNoRows ) { err = nil }
-		if err != nil { return }
-		if since < horizon {
-			err = ErrSyncExpired
-			return
-		}
+// ChangesQuery is which page of the feed to read.
+type ChangesQuery struct {
+	// Root limits it to that folder and every folder under it as they are
+	// now; "" is the whole account. A document moved out of the subtree
+	// drops out of it without a tombstone.
+	Root  string
+	Since int64
+	Limit int
+	// Bodies adds each live document's ciphertext. MaxBytes, when above
+	// zero, then ends the page early once they add up to that much; it
+	// always holds at least one change.
+	Bodies   bool
+	MaxBytes int
+}
+
+// Changes is what changed in an account after a change number, oldest first,
+// deletes included. A client that last synced before tombstones it never saw
+// were purged gets ErrSyncExpired and has to start again from 0 (a client
+// starting from 0 has nothing that a missed delete could leave behind). So
+// does one ahead of the account's own numbers: they went back under it, as
+// when an older docs.db is copied into place by hand.
+//
+// The feed id, the purge horizon and the changes are read from one snapshot,
+// so a sweep in between cannot purge a delete this page then leaves out.
+func ( store *Store ) Changes( user_id uint64 , query ChangesQuery ) ( page ChangePage , err error ) {
+	// An account that never wrote anything has no feed until it is asked.
+	var known bool
+	if err = store.read.QueryRow( `SELECT EXISTS ( SELECT 1 FROM counters WHERE user_id = ? )` , user_id ).Scan( &known ); err != nil { return }
+	if known == false {
+		if _ , err = store.db.Exec( `INSERT INTO counters ( user_id ) VALUES ( ? ) ON CONFLICT ( user_id ) DO NOTHING` , user_id ); err != nil { return }
 	}
-	query := `SELECT collection , doc_id , version , seq , updated_at , deleted , size FROM docs
-		WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?`
-	arguments := []any{ user_id , since , limit + 1 }
-	if root != "" {
-		query = `WITH RECURSIVE sub ( id ) AS (
-				SELECT id FROM collections WHERE user_id = ? AND id = ?
-				UNION ALL SELECT c.id FROM collections c JOIN sub ON c.parent = sub.id WHERE c.user_id = ?
-			) SELECT collection , doc_id , version , seq , updated_at , deleted , size FROM docs
-			WHERE user_id = ? AND seq > ? AND collection IN ( SELECT id FROM sub ) ORDER BY seq LIMIT ?`
-		arguments = []any{ user_id , root , user_id , user_id , since , limit + 1 }
+	tx , err := store.read.Begin()
+	if err != nil { return }
+	defer tx.Rollback()
+	var latest , horizon int64
+	if err = tx.QueryRow( `SELECT feed , seq , horizon FROM counters WHERE user_id = ?` , user_id ).Scan( &page.Feed , &latest , &horizon ); err != nil { return }
+	if query.Since > 0 && ( query.Since < horizon || query.Since > latest ) {
+		err = ErrSyncExpired
+		return
 	}
-	rows , err := store.read.Query( query , arguments... )
+	body_column := "NULL"
+	if query.Bodies { body_column = "body" }
+	columns := `SELECT collection , doc_id , version , seq , updated_at , deleted , size , ` + body_column + ` FROM docs `
+	statement := columns + `WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?`
+	arguments := []any{ user_id , query.Since , query.Limit + 1 }
+	if query.Root != "" {
+		statement = shareSub + columns + `WHERE user_id = ? AND seq > ? AND collection IN ( SELECT id FROM sub ) ORDER BY seq LIMIT ?`
+		arguments = append( []any{ user_id , query.Root , user_id } , arguments... )
+	}
+	rows , err := tx.Query( statement , arguments... )
 	if err != nil { return }
 	defer rows.Close()
-	docs = []Doc{}
+	page.Docs = []Doc{}
+	used := 0
 	for rows.Next() {
 		var doc Doc
 		var updated int64
 		var deleted int
-		if err = rows.Scan( &doc.Collection , &doc.ID , &doc.Version , &doc.Seq , &updated , &deleted , &doc.Size ); err != nil { return }
+		if err = rows.Scan( &doc.Collection , &doc.ID , &doc.Version , &doc.Seq , &updated , &deleted , &doc.Size , &doc.Body ); err != nil { return }
+		full := query.Bodies && query.MaxBytes > 0 && len( page.Docs ) > 0 && used + doc.Size > query.MaxBytes
+		if full || len( page.Docs ) == query.Limit {
+			page.More = true
+			break
+		}
+		used += doc.Size
 		doc.UpdatedAt = fromMillis( updated )
 		doc.Deleted = deleted != 0
-		docs = append( docs , doc )
+		page.Docs = append( page.Docs , doc )
 	}
-	if err = rows.Err(); err != nil { return }
-	if len( docs ) > limit {
-		docs = docs[ :limit ]
-		more = true
-	}
+	err = rows.Err()
+	return
+}
+
+// FreshFeeds gives every account in the docs.db at path, which must not be
+// in use, a new feed id. A restored backup needs it: its change numbers and
+// versions go back to when it was made, and will be handed out again for
+// other writes. A path with nothing there passes.
+func FreshFeeds( path string ) ( err error ) {
+	err = whileClosed( path , func( docs *Store ) ( fn_err error ) {
+		_ , fn_err = docs.db.Exec( `UPDATE counters SET feed = lower( hex( randomblob( 16 ) ) )` )
+		return
+	} )
 	return
 }

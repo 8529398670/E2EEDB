@@ -1,8 +1,10 @@
 package routes
 
 import (
+	bytes "bytes"
 	rand "crypto/rand"
 	base64 "encoding/base64"
+	json "encoding/json"
 	errors "errors"
 	fmt "fmt"
 	strconv "strconv"
@@ -72,6 +74,30 @@ func newDocChange( doc docstore.Doc , deleted bool ) ( change docChange ) {
 	change = docChange{ docMeta: newDocMeta( doc ) , Deleted: deleted }
 	return
 }
+
+// docWritten is what a write answers with.
+type docWritten struct {
+	docMeta
+	Repeated bool `json:"repeated,omitempty" jsonschema_description:"This exact write was already here, from an earlier send whose answer was lost: nothing was written again."`
+}
+
+func ( docWritten ) APIName() ( name string ) { name = "DocWritten"; return }
+
+// docDeleted is what a delete answers with.
+type docDeleted struct {
+	docChange
+	Repeated bool `json:"repeated,omitempty" jsonschema_description:"This exact delete was already done, by an earlier send whose answer was lost: nothing was deleted again."`
+}
+
+func ( docDeleted ) APIName() ( name string ) { name = "DocDeleted"; return }
+
+// docFeedRow is one change in the feed, with its body only when asked for.
+type docFeedRow struct {
+	docChange
+	Body string `json:"body,omitempty" jsonschema_description:"Only with include_body=true, and never on a delete. Standard base64 (with padding) of the client's envelope (see Doc)."`
+}
+
+func ( docFeedRow ) APIName() ( name string ) { name = "DocFeedRow"; return }
 
 // collectionPath is the collection in a route's path.
 type collectionPath struct {
@@ -270,6 +296,8 @@ func ( handlers *Handlers ) docRefusal( cause error ) ( refused *refusal ) {
 		refused = refuse( fiber.StatusRequestEntityTooLarge , "share_quota_exceeded" , fiber.Map{ "quota_bytes": handlers.cfg().Docs.ShareQuotaBytes } )
 	case errors.Is( cause , docstore.ErrQuota ):
 		refused = refuse( fiber.StatusRequestEntityTooLarge , "quota_exceeded" , fiber.Map{ "quota_bytes": limits.QuotaBytes } )
+	case errors.Is( cause , docstore.ErrFeedChanged ):
+		refused = refuse( fiber.StatusConflict , "feed_changed" )
 	case errors.Is( cause , docstore.ErrSyncExpired ):
 		refused = refuse( fiber.StatusGone , "sync_expired" )
 	case errors.As( cause , &large ):
@@ -318,6 +346,8 @@ type listCollectionsReply struct {
 	DocCount       int   `json:"doc_count"`
 	QuotaBytes     int64 `json:"quota_bytes" jsonschema_description:"0: no quota. For an access key, what its shared folder may hold."`
 	MaxDocBytes    int   `json:"max_doc_bytes" jsonschema_description:"Largest one document may be, in ciphertext bytes."`
+	MaxBatch       int   `json:"max_batch" jsonschema_description:"Most writes and deletes one POST /api/docs/batch may carry."`
+	MaxBodyBytes   int   `json:"max_body_bytes" jsonschema_description:"Largest one request may be, as sent: the whole JSON body, base64 included. Split a batch to stay under it."`
 	MaxCollections int   `json:"max_collections" jsonschema_description:"Most folders an account may have; for an access key, its shared folder (0: only the account's limit)."`
 	MaxDepth       int   `json:"max_depth" jsonschema_description:"How deep folders may nest; a top-level folder is depth 1. For an access key, counted from its own folder (depth 1)."`
 }
@@ -384,6 +414,8 @@ func ( handlers *Handlers ) listCollections( c fiber.Ctx , in *Page ) ( reply *l
 		DocCount:       count,
 		QuotaBytes:     limits.QuotaBytes,
 		MaxDocBytes:    limits.MaxDocBytes,
+		MaxBatch:       maxBatch,
+		MaxBodyBytes:   handlers.cfg().BodyLimit,
 		MaxCollections: limits.MaxCollections,
 		MaxDepth:       limits.MaxDepth,
 	}
@@ -854,7 +886,7 @@ func ( handlers *Handlers ) getDoc( c fiber.Ctx , in *docPath ) ( reply *docWith
 type setDocRequest struct {
 	docPath
 	Body      string `json:"body" jsonschema_description:"Standard base64 (with padding) of the client's envelope. A collection envelope (what clients write): 0x02, the collection key's 16-byte id, a 24-byte nonce, XChaCha20-Poly1305 ciphertext of the JSON document, then a 64-byte Ed25519 signature. A private envelope (sealed by the master key alone, so never shareable): 0x01, the master key's id, nonce and ciphertext the same way, no signature. See README.md. The server stores it and never opens it." error:"body must be a base64 private or collection envelope (see README.md); the server stores ciphertext only"`
-	IfVersion *int64 `json:"if_version,omitempty" jsonschema:"minimum=0" jsonschema_description:"Write only if the document is at this version: 0 means only if there is no live document. Absent: unconditional. A mismatch is 409 version_conflict with current_version and live." error:"if_version must be 0 or more"`
+	IfVersion *int64 `json:"if_version,omitempty" jsonschema:"minimum=0" jsonschema_description:"Write only if the document is at this version: 0 means only if there is no live document. Absent: unconditional. A mismatch is 409 version_conflict with current_version and live, unless the live document is byte for byte this body: then this is a write sent again, answered with repeated." error:"if_version must be 0 or more"`
 }
 
 // envelope decodes a write's body and checks it is one the server takes.
@@ -873,9 +905,10 @@ func envelope( encoded string ) ( body []byte , refused *refusal ) {
 // @route("POST /api/collections/{collection}/docs/{doc_id}", summary="Create or replace a document",
 //     tag="Documents", errors=(409, 413),
 //     description="Too big is 413 doc_too_large (with max_bytes), over your quota 413 quota_exceeded (with "
-//         "quota_bytes).",
+//         "quota_bytes). Safe to send again after a lost answer: with if_version and the same sealed body, it "
+//         "answers 200 with repeated and writes nothing twice. Seal again only to change the document.",
 // )
-func ( handlers *Handlers ) setDoc( c fiber.Ctx , in *setDocRequest ) ( reply *docMeta , err error ) {
+func ( handlers *Handlers ) setDoc( c fiber.Ctx , in *setDocRequest ) ( reply *docWritten , err error ) {
 	refused := in.check()
 	var body []byte
 	if refused == nil { body , refused = envelope( in.Body ) }
@@ -893,14 +926,13 @@ func ( handlers *Handlers ) setDoc( c fiber.Ctx , in *setDocRequest ) ( reply *d
 		err = handlers.docRefusal( set_err )
 		return
 	}
-	meta := newDocMeta( doc )
-	reply = &meta
+	reply = &docWritten{ docMeta: newDocMeta( doc ) , Repeated: doc.Repeated }
 	return
 }
 
 type deleteDocRequest struct {
 	docPath
-	IfVersion *int64 `json:"if_version,omitempty" jsonschema:"minimum=1" jsonschema_description:"Delete only if the document is at this version. Absent: unconditional." error:"if_version must be 1 or more"`
+	IfVersion *int64 `json:"if_version,omitempty" jsonschema:"minimum=1" jsonschema_description:"Delete only if the document is at this version. Absent: unconditional. If a delete of exactly that version already happened, this is one sent again, answered with repeated." error:"if_version must be 1 or more"`
 }
 
 // deleteDoc deletes a document, leaving a tombstone syncing clients see.
@@ -909,9 +941,11 @@ type deleteDocRequest struct {
 // @route("POST /api/collections/{collection}/docs/{doc_id}/delete", summary="Delete a document",
 //     tag="Documents", errors=(404, 409),
 //     description="Leaves a tombstone that GET /api/changes reports for docs.tombstone_days. Writing the "
-//         "document again with if_version 0 brings it back.",
+//         "document again with if_version 0 brings it back. Safe to send again after a lost answer when it has "
+//         "if_version: the delete that already happened answers 200 with repeated, until its tombstone is "
+//         "purged. Without if_version a second delete is 404.",
 // )
-func ( handlers *Handlers ) deleteDoc( c fiber.Ctx , in *deleteDocRequest ) ( reply *docChange , err error ) {
+func ( handlers *Handlers ) deleteDoc( c fiber.Ctx , in *deleteDocRequest ) ( reply *docDeleted , err error ) {
 	refused := in.check()
 	if refused == nil { refused = handlers.checkScope( c , in.Collection , true ) }
 	if refused != nil {
@@ -923,8 +957,7 @@ func ( handlers *Handlers ) deleteDoc( c fiber.Ctx , in *deleteDocRequest ) ( re
 		err = handlers.docRefusal( delete_err )
 		return
 	}
-	change := newDocChange( doc , true )
-	reply = &change
+	reply = &docDeleted{ docChange: newDocChange( doc , true ) , Repeated: doc.Repeated }
 	return
 }
 
@@ -984,49 +1017,209 @@ func ( handlers *Handlers ) moveDoc( c fiber.Ctx , in *moveDocRequest ) ( reply 
 	return
 }
 
+// maxBatch is the most writes and deletes one batch carries.
+const maxBatch = 100
+
+// batchOp is one write or delete in a batch. Its ids and body are checked by
+// the handler, so a bad one is refused by itself and not the whole batch.
+type batchOp struct {
+	Op         string `json:"op" jsonschema:"enum=set,enum=delete"`
+	Collection string `json:"collection" jsonschema_description:"The collection's id: 1-64 of A-Z a-z 0-9 _ -"`
+	ID         string `json:"id" jsonschema_description:"The document's id: 1-128 of A-Z a-z 0-9 _ - (no dots)."`
+	Body       string `json:"body,omitempty" jsonschema_description:"For a set: standard base64 (with padding) of the client's envelope (see Doc)."`
+	IfVersion  *int64 `json:"if_version,omitempty" jsonschema:"minimum=0" jsonschema_description:"As on the single routes: for a set, 0 means only if there is no live document; for a delete, 1 or more. Send it, or a repeated send cannot be told from a new one."`
+}
+
+func ( batchOp ) APIName() ( name string ) { name = "BatchOp"; return }
+
+// UnmarshalJSON refuses a field it does not know, as the request itself does:
+// an if_version spelled wrong would otherwise be a write with no condition.
+func ( op *batchOp ) UnmarshalJSON( raw []byte ) ( err error ) {
+	type plain batchOp
+	decoder := json.NewDecoder( bytes.NewReader( raw ) )
+	decoder.DisallowUnknownFields()
+	err = decoder.Decode( ( *plain )( op ) )
+	return
+}
+
+type batchRequest struct {
+	Atomic bool      `json:"atomic,omitempty" jsonschema_description:"All or nothing: one refusal and none of them is applied (409 batch_refused). Default false: each stands alone."`
+	IfFeed string    `json:"if_feed,omitempty" jsonschema:"maxLength=64" jsonschema_description:"The feed from GET /api/changes these were made against. 409 feed_changed, with nothing applied, when the account's is another one now: its versions went back, so an old if_version could match by accident."`
+	Ops    []batchOp `json:"ops" jsonschema:"minItems=1,maxItems=100" jsonschema_description:"Run in order. Each document at most once." error:"ops must be 1-100 writes and deletes"`
+}
+
+// batchResult is what became of one op: Doc when it applied, otherwise the
+// error and the fields the single route would have sent with it.
+type batchResult struct {
+	Status         int        `json:"status" jsonschema_description:"What the single route would have answered: 200, 400, 404, 409 or 413. 424 not_applied: fine by itself, but atomic was set and another op was refused."`
+	Collection     string     `json:"collection"`
+	ID             string     `json:"id"`
+	Doc            *docChange `json:"doc,omitempty" jsonschema_description:"On 200: the document as it is now, or its tombstone."`
+	Repeated       bool       `json:"repeated,omitempty" jsonschema_description:"This exact write or delete was already here from an earlier send."`
+	Error          string     `json:"error,omitempty" jsonschema_description:"version_conflict, stale_key, rotating, doc_too_large, quota_exceeded, share_quota_exceeded, no such document, no such collection, not_applied, and so on."`
+	CurrentVersion *int64     `json:"current_version,omitempty" jsonschema_description:"With version_conflict; 0 when there is no live document."`
+	Live           *bool      `json:"live,omitempty" jsonschema_description:"With version_conflict: there is a live document."`
+	MaxBytes       *int       `json:"max_bytes,omitempty" jsonschema_description:"With doc_too_large."`
+	QuotaBytes     *int64     `json:"quota_bytes,omitempty" jsonschema_description:"With quota_exceeded and share_quota_exceeded."`
+	MaxCollections *int       `json:"max_collections,omitempty" jsonschema_description:"With too_many_collections."`
+}
+
+func ( batchResult ) APIName() ( name string ) { name = "BatchResult"; return }
+
+type batchReply struct {
+	Results []batchResult `json:"results" jsonschema_description:"One for each op, in the same order."`
+}
+
+// extraOf is one of a refusal's extra fields, nil when it has none by name.
+func extraOf[ T any ]( refused *refusal , name string ) ( value *T ) {
+	if held , ok := refused.extra[ name ].( T ); ok { value = &held }
+	return
+}
+
+// batchResultOf is one op's result as the API shows it.
+func ( handlers *Handlers ) batchResultOf( op batchOp , result docstore.OpResult , applied bool ) ( row batchResult , err error ) {
+	row = batchResult{ Collection: op.Collection , ID: op.ID }
+	if result.Err != nil {
+		var refused *refusal
+		if errors.As( result.Err , &refused ) == false { refused = handlers.docRefusal( result.Err ) }
+		if refused.status >= 500 { return row , refused }
+		row.Status , row.Error = refused.status , refused.message
+		row.CurrentVersion = extraOf[ int64 ]( refused , "current_version" )
+		row.Live = extraOf[ bool ]( refused , "live" )
+		row.MaxBytes = extraOf[ int ]( refused , "max_bytes" )
+		row.QuotaBytes = extraOf[ int64 ]( refused , "quota_bytes" )
+		row.MaxCollections = extraOf[ int ]( refused , "max_collections" )
+		return
+	}
+	row.Repeated = result.Doc.Repeated
+	// What an earlier send already did stays done, applied or not.
+	if applied == false && row.Repeated == false {
+		row.Status , row.Error = fiber.StatusFailedDependency , "not_applied"
+		return
+	}
+	change := newDocChange( result.Doc , result.Doc.Deleted )
+	row.Status , row.Doc = fiber.StatusOK , &change
+	return
+}
+
+// storeOp checks one op the way its single route checks a request. What is
+// wrong with it is its own refusal, not the batch's.
+func storeOp( op batchOp , scoped bool ) ( checked docstore.Op ) {
+	checked = docstore.Op{ Delete: op.Op == "delete" , Collection: op.Collection , ID: op.ID , IfVersion: op.IfVersion }
+	refused := docPath{ collectionPath: collectionPath{ Collection: op.Collection } , DocID: op.ID }.check()
+	switch {
+	case refused != nil:
+	case checked.Delete && op.Body != "":
+		refused = refuse( fiber.StatusBadRequest , "a delete takes no body" )
+	case checked.Delete && op.IfVersion != nil && *op.IfVersion < 1:
+		refused = refuse( fiber.StatusBadRequest , "if_version must be 1 or more" )
+	case checked.Delete == false:
+		checked.Body , refused = envelope( op.Body )
+		if refused == nil && scoped && checked.Body[ 0 ] != docstore.EnvelopeCollection {
+			refused = refuse( fiber.StatusBadRequest , "a scoped key writes collection envelopes only" )
+		}
+	}
+	if refused != nil { checked.Refused = refused }
+	return
+}
+
+// batchDocs is many writes and deletes in one request and one transaction.
+// A scoped key's folder and its write access are checked here once, and
+// every op's collection again inside the transaction (docstore.Batch).
+//
+// @route("POST /api/docs/batch", summary="Write and delete many documents", tag="Documents", errors=(404, 409, 413),
+//     description="Up to 100 writes and deletes, run in order in one transaction, each with its own if_version. "
+//         "200 carries one result for each op, in order: look at every status, since some may be refused "
+//         "while the rest applied. With atomic, 200 means all of them applied; otherwise 409 batch_refused "
+//         "carries the same results and nothing was written. Safe to send again as it was after a lost answer: "
+//         "what already landed answers 200 with repeated. The same document twice in one batch is 400. Each "
+//         "document may be up to max_doc_bytes and the whole request up to max_body_bytes (both in GET "
+//         "/api/collections); a longer request is 413 with nothing applied.",
+// )
+func ( handlers *Handlers ) batchDocs( c fiber.Ctx , in *batchRequest ) ( reply *batchReply , err error ) {
+	type place struct { collection , id string }
+	seen := map[ place ]bool{}
+	ops := make( []docstore.Op , 0 , len( in.Ops ) )
+	scope := docScope( c )
+	for _ , op := range in.Ops {
+		at := place{ op.Collection , op.ID }
+		if seen[ at ] {
+			err = refuse( fiber.StatusBadRequest , "ops has the same document twice" )
+			return
+		}
+		seen[ at ] = true
+		ops = append( ops , storeOp( op , scope != nil ) )
+	}
+	if scope != nil {
+		if refused := handlers.checkScope( c , scope.Collection , true ); refused != nil {
+			err = refused
+			return
+		}
+	}
+	results , applied , batch_err := handlers.docs( c ).Batch( docOwner( c ) , ops , in.IfFeed , in.Atomic , handlers.docLimitsFor( c ) )
+	if batch_err != nil {
+		err = handlers.docRefusal( batch_err )
+		return
+	}
+	rows := make( []batchResult , len( results ) )
+	for index , result := range results {
+		if rows[ index ] , err = handlers.batchResultOf( in.Ops[ index ] , result , applied ); err != nil { return }
+	}
+	if applied == false {
+		err = refuse( fiber.StatusConflict , "batch_refused" , fiber.Map{ "results": rows } )
+		return
+	}
+	reply = &batchReply{ Results: rows }
+	return
+}
+
 type listChangesRequest struct {
-	Since int64 `json:"since,omitempty" query:"since" jsonschema:"minimum=0" jsonschema_description:"The next_since of your last call. Default 0: everything." error:"since must be 0 or more"`
-	Limit int   `json:"limit,omitempty" query:"limit" jsonschema:"minimum=1,maximum=1000,default=200" jsonschema_description:"Changes to return. Default 200." error:"limit must be 1-1000"`
+	Since       int64  `json:"since,omitempty" query:"since" jsonschema:"minimum=0" jsonschema_description:"The next_since of your last call. Default 0: everything." error:"since must be 0 or more"`
+	Limit       int    `json:"limit,omitempty" query:"limit" jsonschema:"minimum=1,maximum=1000,default=200" jsonschema_description:"Changes to return. Default 200." error:"limit must be 1-1000"`
+	IncludeBody string `json:"include_body,omitempty" query:"include_body" jsonschema:"enum=true" jsonschema_description:"Add each live document's ciphertext. A page with bodies stops early at 8 MiB of them; more then says so." error:"include_body must be true"`
 }
 
 type listChangesReply struct {
-	Changes   []docChange `json:"changes"`
-	NextSince int64       `json:"next_since" jsonschema_description:"Pass as since next time."`
-	More      bool        `json:"more" jsonschema_description:"Another page is waiting."`
+	Feed      string       `json:"feed" jsonschema_description:"Names this run of change numbers. Save it with next_since. If it is ever a different one, a backup was restored or the account was imported here: forget next_since and start again from 0, keeping any writes you have not sent yet."`
+	Changes   []docFeedRow `json:"changes"`
+	NextSince int64        `json:"next_since" jsonschema_description:"Pass as since next time."`
+	More      bool         `json:"more" jsonschema_description:"Another page is waiting."`
 }
 
 // listChanges is the sync feed: everything in the caller's account that
-// changed after ?since=, oldest first, deletes included, without bodies.
-// Keep calling with next_since while more is true.
+// changed after ?since=, oldest first, deletes included.
+// ?include_body=true adds each live document's ciphertext, so one request
+// brings many documents. Keep calling with next_since while more is true.
 //
-// @route("GET /api/changes", summary="What changed since you last synced", tag="Documents", errors=(410,),
-//     description="Every write and delete in your account after change number since, oldest first, without "
-//         "bodies. Start from 0, keep calling with next_since while more is true, and save next_since for next "
-//         "time. 410 sync_expired: deletes you never saw have been purged; start again from 0.",
+// @route("GET /api/changes", summary="What changed since you last synced", tag="Documents", errors=(404, 410),
+//     description="Every write and delete in your account after change number since, oldest first; an access "
+//         "key sees its own folder and those under it. Start from 0, keep calling with next_since while more "
+//         "is true, and save feed and next_since for next time. Start again from 0 when feed is not the one "
+//         "you saved, and on 410 sync_expired: deletes you never saw have been purged, or the account's "
+//         "change numbers are behind yours.",
 // )
 func ( handlers *Handlers ) listChanges( c fiber.Ctx , in *listChangesRequest ) ( reply *listChangesReply , err error ) {
-	limit := in.Limit
-	if limit == 0 { limit = pageDefault }
-	root := ""
+	query := docstore.ChangesQuery{ Since: in.Since , Limit: in.Limit , Bodies: in.IncludeBody == "true" , MaxBytes: listBodyBytes }
+	if query.Limit == 0 { query.Limit = pageDefault }
 	if scope := docScope( c ); scope != nil {
 		if refused := handlers.checkScopeRoot( c ); refused != nil {
 			err = refused
 			return
 		}
-		root = scope.Collection
+		query.Root = scope.Collection
 	}
-	changes , more , changes_err := handlers.docs( c ).ChangesIn( docOwner( c ) , root , in.Since , limit )
+	page , changes_err := handlers.docs( c ).Changes( docOwner( c ) , query )
 	if changes_err != nil {
 		err = handlers.docRefusal( changes_err )
 		return
 	}
-	rows := make( []docChange , 0 , len( changes ) )
-	next_since := in.Since
-	for _ , doc := range changes {
-		rows = append( rows , newDocChange( doc , doc.Deleted ) )
-		next_since = doc.Seq
+	reply = &listChangesReply{ Feed: page.Feed , Changes: make( []docFeedRow , 0 , len( page.Docs ) ) , NextSince: in.Since , More: page.More }
+	for _ , doc := range page.Docs {
+		row := docFeedRow{ docChange: newDocChange( doc , doc.Deleted ) }
+		if query.Bodies && doc.Deleted == false { row.Body = base64.StdEncoding.EncodeToString( doc.Body ) }
+		reply.Changes = append( reply.Changes , row )
+		reply.NextSince = doc.Seq
 	}
-	reply = &listChangesReply{ Changes: rows , NextSince: next_since , More: more }
 	return
 }
 

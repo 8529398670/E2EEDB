@@ -15,12 +15,21 @@ func TestBrowserCryptoMatchesTheVectors( t *testing.T ) {
 	if err != nil { t.Fatalf( "%s" , output ) }
 }
 
-// The Documents screen's key handling (docs.js) against a dishonest server:
+// The Documents screen's key handling (docs_client.js under docs.js) against a dishonest server:
 // what the Go client refuses, it refuses or asks about first.
 func TestBrowserKeyHandling( t *testing.T ) {
 	node , err := exec.LookPath( "node" )
 	if err != nil { t.Skip( "node is not installed" ) }
 	output , err := exec.Command( node , "../../scripts/check_docs_keys.js" ).CombinedOutput()
+	if err != nil { t.Fatalf( "%s" , output ) }
+}
+
+// docs_client.js with nothing of this app's page around it, as another app
+// uses it.
+func TestBrowserClientWorksInAnotherApp( t *testing.T ) {
+	node , err := exec.LookPath( "node" )
+	if err != nil { t.Skip( "node is not installed" ) }
+	output , err := exec.Command( node , "../../scripts/check_docs_client.js" ).CombinedOutput()
 	if err != nil { t.Fatalf( "%s" , output ) }
 }
 

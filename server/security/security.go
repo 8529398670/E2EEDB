@@ -705,7 +705,7 @@ func ( guard *Guard ) RestrictScopedKeys( c fiber.Ctx ) ( err error ) {
 		return
 	}
 	path := c.Path()
-	if path == "/api/collections" || strings.HasPrefix( path , "/api/collections/" ) || path == "/api/changes" {
+	if path == "/api/collections" || strings.HasPrefix( path , "/api/collections/" ) || path == "/api/changes" || path == "/api/docs/batch" {
 		err = c.Next()
 		return
 	}

@@ -43,6 +43,9 @@ var (
 	ErrTooLarge    = errors.New( "e2eedb: document too large" )
 	ErrQuota       = errors.New( "e2eedb: quota exceeded" )
 	ErrSyncExpired = errors.New( "e2eedb: sync expired, start again from 0" )
+	// ErrFeedChanged: a batch made against a feed (IfFeed) the account no
+	// longer has. Nothing was applied; sync again from 0 first.
+	ErrFeedChanged = errors.New( "e2eedb: the account's feed changed, sync again from 0" )
 	// ErrStaleKey: a write sealed with keys its collection no longer uses
 	// (they were rotated). Set and MoveDoc fetch the new keys and try once
 	// more before answering it.
@@ -85,6 +88,9 @@ type Meta struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 	Size       int       `json:"size"`
 	Deleted    bool      `json:"deleted"`
+	// Repeated: this exact write or delete was already there, from an
+	// earlier send whose answer was lost, and nothing was written again.
+	Repeated bool `json:"repeated,omitempty"`
 }
 
 // Collection is one collection (folder). ID is what documents are filed
@@ -126,6 +132,10 @@ type NewCollection struct {
 
 // Changes is one page of the sync feed.
 type Changes struct {
+	// Feed names this run of change numbers. Save it with NextSince: when a
+	// later page has another one, a backup was restored or the account was
+	// imported here, and the next sync has to start again from 0.
+	Feed      string `json:"feed"`
 	Changes   []Meta `json:"changes"`
 	NextSince int64  `json:"next_since"`
 	More      bool   `json:"more"`
@@ -544,8 +554,10 @@ func ( client *Client ) MoveDoc( ctx context.Context , collection string , id st
 }
 
 // Changes is what changed after since (0 for everything), oldest first, up
-// to limit (1-1000). Keep calling with NextSince while More is true; save
-// NextSince for the next sync. ErrSyncExpired means start again from 0.
+// to limit (1-1000), without the documents themselves (ChangedDocs brings
+// them too). Keep calling with NextSince while More is true; save NextSince
+// and Feed for the next sync. ErrSyncExpired, or another Feed than the one
+// saved, means start again from 0.
 func ( client *Client ) Changes( ctx context.Context , since int64 , limit int ) ( changes Changes , err error ) {
 	path := "/api/changes?since=" + strconv.FormatInt( since , 10 ) + "&limit=" + strconv.Itoa( limit )
 	err = client.call( ctx , http.MethodGet , path , nil , &changes )
@@ -592,33 +604,48 @@ func ( client *Client ) call( ctx context.Context , method string , path string 
 		}
 		return
 	}
-	var refusal struct {
-		Error          string `json:"error"`
-		CurrentVersion int64  `json:"current_version"`
-		Live           bool   `json:"live"`
-	}
-	json.Unmarshal( raw , &refusal )
-	switch {
-	case response.StatusCode == http.StatusConflict && refusal.Error == "version_conflict":
-		err = &ConflictError{ Current: refusal.CurrentVersion , Live: refusal.Live }
-	case response.StatusCode == http.StatusNotFound && strings.HasPrefix( path , "/api/" ) && refusal.Error == "no such document":
-		err = ErrNotFound
-	case refusal.Error == "doc_too_large":
-		err = ErrTooLarge
-	case refusal.Error == "quota_exceeded":
-		err = ErrQuota
-	case refusal.Error == "sync_expired":
-		err = ErrSyncExpired
-	case response.StatusCode == http.StatusForbidden && refusal.Error == "read_only":
-		err = ErrReadOnly
-	case response.StatusCode == http.StatusConflict && refusal.Error == "stale_key":
-		err = ErrStaleKey
-	case response.StatusCode == http.StatusConflict && refusal.Error == "rotating":
-		err = ErrRotating
-	default:
-		message := refusal.Error
-		if message == "" { message = strings.TrimSpace( string( raw ) ) }
-		err = &APIError{ Status: response.StatusCode , Message: message }
-	}
+	var refused refusal
+	json.Unmarshal( raw , &refused )
+	if refused.Error == "" { refused.Error = strings.TrimSpace( string( raw ) ) }
+	err = refused.err( response.StatusCode )
+	// An all-or-nothing batch still says what each op ran into.
+	if errors.Is( err , ErrBatchRefused ) && out != nil { json.Unmarshal( raw , out ) }
 	return
+}
+
+// refusal is what the server says no with, to a request or to one op of a
+// batch.
+type refusal struct {
+	Error          string `json:"error"`
+	CurrentVersion int64  `json:"current_version"`
+	Live           bool   `json:"live"`
+}
+
+// err is the matching error.
+func ( refused refusal ) err( status int ) error {
+	switch {
+	case status == http.StatusConflict && refused.Error == "version_conflict":
+		return &ConflictError{ Current: refused.CurrentVersion , Live: refused.Live }
+	case status == http.StatusNotFound && refused.Error == "no such document":
+		return ErrNotFound
+	case status == http.StatusForbidden && refused.Error == "read_only":
+		return ErrReadOnly
+	case refused.Error == "doc_too_large":
+		return ErrTooLarge
+	case refused.Error == "quota_exceeded":
+		return ErrQuota
+	case refused.Error == "sync_expired":
+		return ErrSyncExpired
+	case refused.Error == "stale_key":
+		return ErrStaleKey
+	case refused.Error == "rotating":
+		return ErrRotating
+	case refused.Error == "feed_changed":
+		return ErrFeedChanged
+	case refused.Error == "batch_refused":
+		return ErrBatchRefused
+	case refused.Error == "not_applied":
+		return ErrNotApplied
+	}
+	return &APIError{ Status: status , Message: refused.Error }
 }

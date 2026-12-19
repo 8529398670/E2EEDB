@@ -275,14 +275,21 @@ _ , err = store.MoveDoc( ctx , "invoices" , meta.ID , folder.ID )   // re-sealed
 _ , err = store.MoveCollection( ctx , "invoices" , folder.ID , "" ) // nest invoices inside Archive
 _ , err = store.Delete( ctx , "invoices" , meta.ID )
 
-changes , err := store.Changes( ctx , since , 500 )  // sync: keep changes.NextSince
+changes , err := store.Changes( ctx , since , 500 )  // sync: keep changes.NextSince and changes.Feed
+page , err := store.ChangedDocs( ctx , since , 500 )  // the same, with every document decrypted
+
+op , err := store.SetOp( ctx , "invoices" , client.NewID() , invoice , client.MustNotExist() )  // sealed once; keep it until it is answered
+results , err := store.Batch( ctx , []client.Op{ op , client.DeleteOp( "invoices" , old.ID , client.IfVersion( old.Version ) ) } ,
+	client.AllOrNothing() , client.IfFeed( page.Feed ) )
 
 rotation , err := store.RotateKeys( ctx , "projects" )  // after revoking someone's access key
 ```
 
 Errors: `ErrNotFound`, `*ConflictError` (`ErrConflict`, with the current
 version), `ErrWrongKey`, `ErrCorrupt`, `ErrTooLarge`, `ErrQuota`,
-`ErrSyncExpired` (start again from 0), `ErrRotating` (the collection's keys
+`ErrSyncExpired` (start again from 0), `ErrBatchRefused` and `ErrNotApplied`
+(an all-or-nothing batch that was not applied, and an op in it that was fine),
+`ErrFeedChanged` (see "Sync"), `ErrRotating` (the collection's keys
 are being rotated: finish that first), `ErrSharedCollection` (the keys are not
 this master key's own, or would not be: pass `AllowShared` to write anyway),
 `ErrRolledBack` (the server sent keys from before a rotation this client has
@@ -294,16 +301,39 @@ package depends only on the standard library and `golang.org/x/crypto`.
 ### Sync
 
 `GET /api/changes?since=N` lists every write and delete in the account after
-change number N, oldest first and without bodies. Start from 0. Keep calling
-with `next_since` while `more` is true, and store `next_since` for next time.
+change number N, oldest first. Start from 0. Keep calling with `next_since`
+while `more` is true, and store `next_since` and `feed` for next time.
+
+`include_body=true` adds each live document's envelope as `body`, so one
+request brings many documents. A page then ends at `limit` changes or 8 MiB of
+ciphertext, whichever comes first (one document always fits), with `more`
+true when something is left.
+
+`feed` is a random id for this run of change numbers. It stays the same until
+the numbers start over: after a backup is restored, or when the account was
+moved or imported here. When it is not the one you stored, start again from 0.
+Keep writes you have not sent yet: send them once you have caught up.
+
 A deleted document shows up once with `deleted: true` and is purged after
 `docs.tombstone_days`, or sooner once the account holds more than
 `docs.max_tombstones` of them (default 100,000; the oldest go first). A client
 that last synced before a purged one gets `410 sync_expired` and starts again
-from 0. Until it is purged, a tombstone counts 128 bytes against the quota, and
+from 0. So does one whose `since` is past the account's newest change. Until it is purged, a tombstone counts 128 bytes against the quota, and
 so does each deleted folder the server remembers for undo, so writing and
 deleting over and over cannot grow an account without limit. For the same
 reason a new folder needs 128 bytes of room left.
+
+An access key sees the changes in its own collection and those under it.
+Three things to know:
+
+- A collection moved into or out of that subtree is not reported: its
+  documents' change numbers stay as they were. Compare `GET /api/collections`
+  with what you have.
+- `feed` is the account's, so every access key for one account sees the same
+  one.
+- Copying an old `docs.db` into place by hand keeps its feed id. Restore
+  through a backup instead, which gives every account a new one.
+
 Change numbers are counted per account.
 
 ### Conditional writes
@@ -315,6 +345,69 @@ A version goes up by one on every write and delete. A new document's first
 version is its change number, not 1, so a document made again after its
 tombstone was purged starts above every version the old one had, and a stale
 client's `if_version` cannot match it.
+
+### Sending a write again
+
+When the answer to a write is lost, send the same request again. With
+`if_version`, the server can tell it from a new one and answers `200` with
+`repeated: true` and the document's version, writing nothing:
+
+- **A write** counts as sent again when the live document is byte for byte the
+  `body` sent. Every sealing has its own random nonce, so keep the sealed body
+  and send that one; sealing again makes a different write.
+- **A delete** with `if_version: n` counts as sent again when the document was
+  deleted at exactly version `n` and not changed since. After its tombstone is
+  purged it is a 404. A document that was moved away was not deleted, so that
+  is a 404 too.
+
+Once anyone has replaced the document, it is `409 version_conflict` as ever.
+A request without `if_version` is always carried out again. If the collection's keys were rotated in between, the document was sealed
+again: the old body gets `409 stale_key` or `version_conflict`, so open the
+new one, merge, and seal again.
+
+### Many writes at once
+
+`POST /api/docs/batch` runs up to 100 writes and deletes, in order, in one
+transaction:
+
+```json
+{ "atomic": false , "if_feed": "<feed>" , "ops": [
+  { "op": "set" , "collection": "notes" , "id": "a" , "body": "<envelope>" , "if_version": 3 } ,
+  { "op": "delete" , "collection": "notes" , "id": "b" , "if_version": 7 }
+] }
+```
+
+The answer has one entry in `results` for each op, in order, with the `status`
+its own route would have given: `200` with `doc` (and `repeated`), or an
+`error` with the same fields beside it (`current_version` and `live` on a
+conflict, `max_bytes`, `quota_bytes`). Each op stands alone, so look at every
+status: the request is `200` even if some were refused.
+
+- **`atomic: true`** is all or nothing. If any op is refused, the request is
+  `409 batch_refused`, nothing is written, and `results` names every problem;
+  ops that were fine say `424 not_applied`.
+- **`if_feed`** refuses the batch (`409 feed_changed`) when the account's feed
+  is another one now. After a restore, versions go back too, so an old
+  `if_version` could match by accident. Send it with anything queued offline.
+- **Sizes:** each document may be up to `docs.max_doc_kb`, and the whole request
+  up to `server.body_limit_bytes`, as sent. With the defaults that is about 750
+  KB of envelopes in one batch, so split by size as well as count.
+  `GET /api/collections` gives the limits as `max_doc_bytes`, `max_body_bytes`
+  and `max_batch`.
+- The same document twice, an unknown field, or more than 100 ops refuses the
+  whole request with `400`.
+
+An access key's batch is held to its own collection and those under it: any
+other op is a `404`, and a read-only key is refused whole.
+
+### Rate limits
+
+Requests are counted per address (`server.rate_limit_max`, 120 a minute) until
+their API key has proved good. From its second request on, a key has its own
+budget (`server.rate_limit_key_max`, 600 a minute) wherever it is used from, so
+an app that relays for many people through one key is not held to one
+address's. Requests whose key does not resolve stay on the address's budget.
+A `429` says the budget is used up for the window.
 
 ## From the shell: get, set, rm
 
@@ -611,6 +704,39 @@ the loader is told never to try WebAssembly. Encrypting and decrypting
 documents is instant. A passphrase unlock is slower in plain JS than it would
 be in WebAssembly.
 
+### Using the browser client in another app
+
+Three files work in any page, without this app's screens. Copy them unchanged
+and load them in this order:
+
+```html
+<script src="/js/docs_crypto.js"></script>   <!-- fetches /vendor/sodium.js when first needed -->
+<script src="/js/docs_client.js"></script>
+```
+
+`DocsCrypto.SODIUM_PATH` says where `vendor/sodium.js` is served. Give
+`DocsClient` an object that reaches the server; the file lists its methods,
+and only `allCollections` is needed to read and write in collections that have
+keys:
+
+```js
+await DocsCrypto.load();
+const client = new DocsClient( { api: {
+  allCollections: ( offset , limit ) => getJSON( "/api/collections?offset=" + offset + "&limit=" + limit ),
+} } );
+client.scope = DocsCrypto.parseToken( accessToken );   // or client.key = DocsCrypto.parseKey( masterKey )
+client.holdScope();
+
+const body = await client.sealBody( "notes" , DocsCrypto.newId() , JSON.stringify( note ) );  // keep it, send it, send it again
+const text = await client.openBody( row.collection , row.id , row.body );
+```
+
+On `stale_key`, call `client.forgetKeys()` and `client.folders.refresh()`, then
+seal again (`sealAndSend` does both). Errors carry a `code` (`wrong_key`,
+`corrupt`, `rolled_back`, `rotating`, `read_only`, `no_folder`, `cancelled`).
+Keys stay in memory; the only thing stored is which key rotations this device
+has seen, in IndexedDB.
+
 ## Running it
 
 ```bash
@@ -643,6 +769,24 @@ it still hold until purged. An access key
 that reaches either cap, or the account's own, gets `413
 share_quota_exceeded` or `413 share_too_many_collections`. The hourly `docs` job purges old
 tombstones and the documents of deleted accounts.
+
+### Reaching it from another container
+
+Another app's container on the same machine can talk to this one directly, over
+a private Docker network, without the published port. Set its name on the host
+and run `docker/run.sh` again:
+
+```yaml
+docker:
+  network: my-apps
+```
+
+The script makes the network if there is none by that name (`--internal`, so it
+gives no way out to the internet) and joins the container to it beside the
+default one; the published port stays as it is. Put the other container on
+`my-apps` too, and it reaches this one at
+`http://<docker.container>:<server.port>`. Every container on the network can
+reach this server, so put only the apps that need it there.
 
 ## Deploying behind Cloudflare
 

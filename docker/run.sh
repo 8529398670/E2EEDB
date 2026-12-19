@@ -263,6 +263,8 @@ if command -v lsof >/dev/null 2>&1; then
   fi
 fi
 
+make_network
+
 echo "Starting ${docker_container} on ${docker_bind_address}:${docker_host_port}..."
 docker run -d \
   --name "$docker_container" \
@@ -280,6 +282,8 @@ docker run -d \
   --memory "$docker_memory" \
   --cpus "$docker_cpus" \
   "${docker_image}:latest"
+
+join_network
 
 # Running is not the same as working: wait for the image's own healthcheck
 # (wait_healthy in docker/lib.sh), and show why if it never passes.

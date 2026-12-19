@@ -228,6 +228,7 @@ func liveConfig( boot *Config , boot_file *File , file *File ) ( next *Config ) 
 
 	next.SecureCookies = file.Server.SecureCookies
 	next.RateLimitMax = file.Server.RateLimitMax
+	next.RateLimitKeyMax = file.Server.RateLimitKeyMax
 	next.RateLimitWindow = seconds( file.Server.RateLimitWindowSeconds )
 	next.RateLimitSignInMax = file.Server.RateLimitSignInMax
 	next.Maintenance = file.Server.Maintenance

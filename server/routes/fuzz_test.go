@@ -86,6 +86,9 @@ func FuzzScopedKeyStaysInside( f *testing.F ) {
 		{ "POST" , "collections/shared/docs/s1/delete" , `{}` },
 		{ "POST" , "collections/shared/docs/s1/move" , `{"to_collection":"private","body":"` + fakeCollectionEnvelope( 9 ) + `"}` },
 		{ "POST" , "collections/private/docs/p1/move" , `{"to_collection":"shared","body":"` + fakeCollectionEnvelope( 9 ) + `"}` },
+		{ "POST" , "docs/batch" , `{"ops":[{"op":"set","collection":"shared","id":"n1","body":"` + fakeCollectionEnvelope( 9 ) + `"},{"op":"delete","collection":"shared","id":"s1"}]}` },
+		{ "POST" , "docs/batch" , `{"ops":[{"op":"set","collection":"private","id":"p1","body":"` + fakeCollectionEnvelope( 9 ) + `"},{"op":"delete","collection":"private","id":"p1"}]}` },
+		{ "POST" , "docs/batch" , `{"atomic":true,"ops":[{"op":"set","collection":"AAAAAAAAAAAAAAAAAAAAAC","id":"n1","body":"` + fakeCollectionEnvelope( 9 ) + `"}]}` },
 		{ "POST" , "collections/shared/rotate" , `{"locks":{"shared":"x"}}` },
 		{ "POST" , "collections/shared/docs/..%2f..%2fprivate%2fdocs%2fp1" , `{}` },
 		{ "GET" , "keyring" , `` },
@@ -96,7 +99,7 @@ func FuzzScopedKeyStaysInside( f *testing.F ) {
 	}
 
 	allowed := func( route string ) bool {
-		return route == "/api/collections" || strings.HasPrefix( route , "/api/collections/" ) || route == "/api/changes"
+		return route == "/api/collections" || strings.HasPrefix( route , "/api/collections/" ) || route == "/api/changes" || route == "/api/docs/batch"
 	}
 	f.Fuzz( func( t *testing.T , post bool , route string , body []byte , write bool ) {
 		method , key := http.MethodGet , scoped[ 0 ]
@@ -112,7 +115,8 @@ func FuzzScopedKeyStaysInside( f *testing.F ) {
 		request.Header.Set( "Content-Type" , "application/json" )
 		request.Header.Set( "Authorization" , "Bearer " + key )
 		seq_before , _ := docs.TreeSeq( fixture.alice.ID )
-		changes_before , _ , _ := docs.Changes( fixture.alice.ID , 0 , 100000 )
+		before , _ := docs.Changes( fixture.alice.ID , docstore.ChangesQuery{ Limit: 100000 } )
+		changes_before := before.Docs
 
 		response , err := fixture.app.Test( request , fiber.TestConfig{ Timeout: 10 * time.Second } )
 		if err != nil { t.Fatalf( "%s %s: %v" , method , request.URL , err ) }
@@ -147,7 +151,8 @@ func FuzzScopedKeyStaysInside( f *testing.F ) {
 		}
 		if write == false {
 			seq_after , _ := docs.TreeSeq( fixture.alice.ID )
-			changes_after , _ , _ := docs.Changes( fixture.alice.ID , 0 , 100000 )
+			after , _ := docs.Changes( fixture.alice.ID , docstore.ChangesQuery{ Limit: 100000 } )
+			changes_after := after.Docs
 			if seq_after != seq_before || len( changes_after ) != len( changes_before ) || ( len( changes_after ) > 0 && changes_after[ len( changes_after ) - 1 ].Seq != changes_before[ len( changes_before ) - 1 ].Seq ) {
 				t.Fatalf( "the read-only key changed something: %s %s %q -> %d %s" , method , request.URL , body , status , reply )
 			}

@@ -142,6 +142,7 @@ func sampleValue( key KeySchema ) ( value any ) {
 		value = special_value
 		return
 	}
+	if key.Path == "docker.network" { return "apps" }
 	switch key.Type {
 	case "bool":
 		value = key.Default.( bool ) == false

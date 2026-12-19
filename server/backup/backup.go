@@ -780,11 +780,13 @@ func findKey( manifest Manifest , staging string , cfg *config.Config , key_file
 	return
 }
 
-// checkDocs opens a staged docs.db, which also brings an older one's schema up
-// to date, and closes it again. A backup without one passes: it is from
-// before there were any documents, or of an instance that had none.
+// checkDocs opens a staged docs.db and gives its accounts new feed ids, so
+// clients that synced past this backup start again instead of mistaking its
+// change numbers for the ones they know. A backup without one passes: it is
+// from before there were any documents, or of an instance that had none.
 func checkDocs( staged string ) ( err error ) {
-	err = docstore.Check( staged )
+	if err = docstore.Check( staged ); err != nil { return }
+	err = docstore.FreshFeeds( staged )
 	return
 }
 

@@ -53,7 +53,7 @@ nav:
   owner_heading: "Owner"
   instances: "Instances"
 
-# The Documents screen (static/js/docs.js, docs_crypto.js). {placeholders}
+# The Documents screen (static/js/docs.js, docs_client.js, docs_crypto.js). {placeholders}
 # are filled in by the script.
 docs:
   heading: "Documents"

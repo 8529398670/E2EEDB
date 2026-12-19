@@ -209,9 +209,10 @@ func TestCopyingAnswersEveryPartInOrder( t *testing.T ) {
 	if clashes , _ := part( t , reply , "playlists" )[ "clashes" ].( []any ); clashes == nil { t.Fatalf( "clashes is not an array: %v" , reply ) }
 	not_copied , _ := reply[ "not_copied" ].( []any )
 	// E2EEDB's own documents part (server/docstore/user_data.go) comes first:
-	// end-to-end encrypted, so never copied.
-	if len( not_copied ) != 2 || not_copied[ 0 ].( map[ string ]any )[ "name" ] != "documents" ||
-		not_copied[ 1 ].( map[ string ]any )[ "name" ] != "games" || not_copied[ 1 ].( map[ string ]any )[ "reason" ] != "shared with other players" {
+	// end-to-end encrypted, so never copied, and the shares of them with it.
+	if len( not_copied ) != 3 || not_copied[ 0 ].( map[ string ]any )[ "name" ] != "documents" ||
+		not_copied[ 1 ].( map[ string ]any )[ "name" ] != "document_shares" ||
+		not_copied[ 2 ].( map[ string ]any )[ "name" ] != "games" || not_copied[ 2 ].( map[ string ]any )[ "reason" ] != "shared with other players" {
 		t.Fatalf( "not_copied: %v" , reply )
 	}
 	// The copied song points at the copied playlist, not at Alice's.

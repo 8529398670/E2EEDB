@@ -57,6 +57,10 @@ var (
 	// share may hold (Limits.ShareQuotaBytes).
 	ErrShareQuota  = errors.New( "share_quota_exceeded" )
 	ErrSyncExpired = errors.New( "sync_expired" )
+	// ErrFeedChanged: the caller synced from a feed this account no longer
+	// has (a backup was restored, or the account was imported here), so the
+	// versions it knows may mean other documents.
+	ErrFeedChanged = errors.New( "feed_changed" )
 )
 
 // ConflictError is ErrConflict with what is there now, so a client can show it
@@ -147,7 +151,10 @@ var migrations = []string{
 	// docs: every document and tombstone. keyrings: each account's wrapped
 	// master key. counters: each account's change numbers and purge horizon
 	// (one counter per account, so nobody's numbers show another account's
-	// writes). collections: the folder tree. lock is a folder's lockbox,
+	// writes), and its feed: a random id for that run of numbers, so a client
+	// can tell when they started over (FreshFeeds). docs.moved marks a
+	// tombstone MoveDoc left, which a repeated delete must not take for its
+	// own. collections: the folder tree. lock is a folder's lockbox,
 	// opaque text the client wraps (README.md, "Crypto format"), "" for none
 	// yet. by_key is the id of the scoped API key that made it ("" when the
 	// account itself did), so a client can refuse to write into a folder
@@ -181,6 +188,7 @@ var migrations = []string{
 		updated_at INTEGER NOT NULL,
 		deleted    INTEGER NOT NULL DEFAULT 0,
 		size       INTEGER NOT NULL,
+		moved      INTEGER NOT NULL DEFAULT 0,
 		body       BLOB,
 		PRIMARY KEY ( user_id , collection , doc_id )
 	) WITHOUT ROWID;
@@ -194,7 +202,8 @@ var migrations = []string{
 	CREATE TABLE counters (
 		user_id INTEGER PRIMARY KEY,
 		seq     INTEGER NOT NULL DEFAULT 0,
-		horizon INTEGER NOT NULL DEFAULT 0
+		horizon INTEGER NOT NULL DEFAULT 0,
+		feed    TEXT    NOT NULL DEFAULT ( lower( hex( randomblob( 16 ) ) ) )
 	);
 	CREATE TABLE collections (
 		user_id    INTEGER NOT NULL,

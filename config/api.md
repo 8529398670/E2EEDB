@@ -58,6 +58,7 @@ An error reply is a JSON object whose `error` says what went wrong.
 | POST | [`/api/collections/{collection}/rotate`](#post-apicollectionscollectionrotate) | Start rotating a collection's keys | browser session or API key, anyone signed in |
 | POST | [`/api/collections/{collection}/rotate/abort`](#post-apicollectionscollectionrotateabort) | Call off rotating a collection's keys | browser session or API key, anyone signed in |
 | POST | [`/api/collections/{collection}/rotate/commit`](#post-apicollectionscollectionrotatecommit) | Finish rotating a collection's keys | browser session or API key, anyone signed in |
+| POST | [`/api/docs/batch`](#post-apidocsbatch) | Write and delete many documents | browser session or API key, anyone signed in |
 | GET | [`/api/keyring`](#get-apikeyring) | Your wrapped master key | browser session only, anyone signed in |
 | POST | [`/api/keyring`](#post-apikeyring) | Set or change your passphrase | browser session only, anyone signed in |
 
@@ -65,12 +66,12 @@ An error reply is a JSON object whose `error` says what went wrong.
 
 What changed since you last synced
 
-Every write and delete in your account after change number since, oldest first, without bodies. Start from 0, keep calling with next_since while more is true, and save next_since for next time. 410 sync_expired: deletes you never saw have been purged; start again from 0.
+Every write and delete in your account after change number since, oldest first; an access key sees its own folder and those under it. Start from 0, keep calling with next_since while more is true, and save feed and next_since for next time. Start again from 0 when feed is not the one you saved, and on 410 sync_expired: deletes you never saw have been purged, or the account's change numbers are behind yours.
 
 |  |  |
 |---|---|
 | Who may call | browser session or API key, anyone signed in |
-| Errors | 400, 401, 410, 429, 503 |
+| Errors | 400, 401, 404, 410, 429, 503 |
 
 **Parameters**
 
@@ -78,12 +79,14 @@ Every write and delete in your account after change number since, oldest first, 
 |---|---|---|---|---|---|
 | `since` | query | integer | no | at least 0 | The next_since of your last call. Default 0: everything. |
 | `limit` | query | integer | no | 1 to 1000; default `200` | Changes to return. Default 200. |
+| `include_body` | query | string | no | one of `true` | Add each live document's ciphertext. A page with bodies stops early at 8 MiB of them; more then says so. |
 
 **Reply 200**: Success
 
 | Field | Type | Required | Limits | Description |
 |---|---|---|---|---|
-| `changes` | array of [`DocChange`](#docchange) | yes |  |  |
+| `changes` | array of [`DocFeedRow`](#docfeedrow) | yes |  |  |
+| `feed` | string | yes |  | Names this run of change numbers. Save it with next_since. If it is ever a different one, a backup was restored or the account was imported here: forget next_since and start again from 0, keeping any writes you have not sent yet. |
 | `more` | boolean | yes |  | Another page is waiting. |
 | `next_since` | integer | yes |  | Pass as since next time. |
 
@@ -122,6 +125,8 @@ Every collection (folder) in your account, each parent's children together in th
 | `collections[].updated_at` | string (date-time) | yes |  |  |
 | `collections[].version` | integer | yes |  | Goes up by one on every rename or move. |
 | `doc_count` | integer | yes |  |  |
+| `max_batch` | integer | yes |  | Most writes and deletes one POST /api/docs/batch may carry. |
+| `max_body_bytes` | integer | yes |  | Largest one request may be, as sent: the whole JSON body, base64 included. Split a batch to stay under it. |
 | `max_collections` | integer | yes |  | Most folders an account may have; for an access key, its shared folder (0: only the account's limit). |
 | `max_depth` | integer | yes |  | How deep folders may nest; a top-level folder is depth 1. For an access key, counted from its own folder (depth 1). |
 | `max_doc_bytes` | integer | yes |  | Largest one document may be, in ciphertext bytes. |
@@ -281,7 +286,7 @@ One document
 
 Create or replace a document
 
-Too big is 413 doc_too_large (with max_bytes), over your quota 413 quota_exceeded (with quota_bytes).
+Too big is 413 doc_too_large (with max_bytes), over your quota 413 quota_exceeded (with quota_bytes). Safe to send again after a lost answer: with if_version and the same sealed body, it answers 200 with repeated and writes nothing twice. Seal again only to change the document.
 
 |  |  |
 |---|---|
@@ -301,17 +306,17 @@ Too big is 413 doc_too_large (with max_bytes), over your quota 413 quota_exceede
 |---|---|---|---|---|
 | `body` | string | yes |  | Standard base64 (with padding) of the client's envelope. A collection envelope (what clients write): 0x02, the collection key's 16-byte id, a 24-byte nonce, XChaCha20-Poly1305 ciphertext of the JSON document, then a 64-byte Ed25519 signature. A private envelope (sealed by the master key alone, so never shareable): 0x01, the master key's id, nonce and ciphertext the same way, no signature. See README.md. The server stores it and never opens it. |
 | `csrf_token` | string | no |  | From GET /api/me. Browser sessions only. |
-| `if_version` | integer or null | no | at least 0 | Write only if the document is at this version: 0 means only if there is no live document. Absent: unconditional. A mismatch is 409 version_conflict with current_version and live. |
+| `if_version` | integer or null | no | at least 0 | Write only if the document is at this version: 0 means only if there is no live document. Absent: unconditional. A mismatch is 409 version_conflict with current_version and live, unless the live document is byte for byte this body: then this is a write sent again, answered with repeated. |
 
 **Reply 200**: Success
 
-[`DocMeta`](#docmeta).
+[`DocWritten`](#docwritten).
 
 ### POST /api/collections/{collection}/docs/{doc_id}/delete
 
 Delete a document
 
-Leaves a tombstone that GET /api/changes reports for docs.tombstone_days. Writing the document again with if_version 0 brings it back.
+Leaves a tombstone that GET /api/changes reports for docs.tombstone_days. Writing the document again with if_version 0 brings it back. Safe to send again after a lost answer when it has if_version: the delete that already happened answers 200 with repeated, until its tombstone is purged. Without if_version a second delete is 404.
 
 |  |  |
 |---|---|
@@ -330,11 +335,11 @@ Leaves a tombstone that GET /api/changes reports for docs.tombstone_days. Writin
 | Field | Type | Required | Limits | Description |
 |---|---|---|---|---|
 | `csrf_token` | string | no |  | From GET /api/me. Browser sessions only. |
-| `if_version` | integer or null | no | at least 1 | Delete only if the document is at this version. Absent: unconditional. |
+| `if_version` | integer or null | no | at least 1 | Delete only if the document is at this version. Absent: unconditional. If a delete of exactly that version already happened, this is one sent again, answered with repeated. |
 
 **Reply 200**: Success
 
-[`DocChange`](#docchange).
+[`DocDeleted`](#docdeleted).
 
 ### POST /api/collections/{collection}/docs/{doc_id}/move
 
@@ -460,6 +465,32 @@ Once every collection in the subtree has its new lockbox and every collection en
 | Field | Type | Required | Limits | Description |
 |---|---|---|---|---|
 | `collections` | array of string | yes |  | Every collection now on its new keys, parents first. |
+
+### POST /api/docs/batch
+
+Write and delete many documents
+
+Up to 100 writes and deletes, run in order in one transaction, each with its own if_version. 200 carries one result for each op, in order: look at every status, since some may be refused while the rest applied. With atomic, 200 means all of them applied; otherwise 409 batch_refused carries the same results and nothing was written. Safe to send again as it was after a lost answer: what already landed answers 200 with repeated. The same document twice in one batch is 400. Each document may be up to max_doc_bytes and the whole request up to max_body_bytes (both in GET /api/collections); a longer request is 413 with nothing applied.
+
+|  |  |
+|---|---|
+| Who may call | browser session or API key, anyone signed in |
+| Errors | 400, 401, 403, 404, 409, 413, 429, 503 |
+
+**Request body**
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `atomic` | boolean | no |  | All or nothing: one refusal and none of them is applied (409 batch_refused). Default false: each stands alone. |
+| `csrf_token` | string | no |  | From GET /api/me. Browser sessions only. |
+| `if_feed` | string | no | at most 64 characters | The feed from GET /api/changes these were made against. 409 feed_changed, with nothing applied, when the account's is another one now: its versions went back, so an old if_version could match by accident. |
+| `ops` | array of [`BatchOp`](#batchop) | yes |  | Run in order. Each document at most once. |
+
+**Reply 200**: Success
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `results` | array of [`BatchResult`](#batchresult) | yes |  | One for each op, in the same order. |
 
 ### GET /api/keyring
 
@@ -3458,6 +3489,32 @@ The shapes the routes above refer to by name.
 | `usage` | string | yes |  |  |
 | `user_id` | integer | yes |  |  |
 
+### BatchOp
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `body` | string | no |  | For a set: standard base64 (with padding) of the client's envelope (see Doc). |
+| `collection` | string | yes |  | The collection's id: 1-64 of A-Z a-z 0-9 _ - |
+| `id` | string | yes |  | The document's id: 1-128 of A-Z a-z 0-9 _ - (no dots). |
+| `if_version` | integer or null | no | at least 0 | As on the single routes: for a set, 0 means only if there is no live document; for a delete, 1 or more. Send it, or a repeated send cannot be told from a new one. |
+| `op` | string | yes | one of `set`, `delete` |  |
+
+### BatchResult
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `collection` | string | yes |  |  |
+| `current_version` | integer or null | no |  | With version_conflict; 0 when there is no live document. |
+| `doc` | [`DocChange`](#docchange) or null | no |  | On 200: the document as it is now, or its tombstone. |
+| `error` | string | no |  | version_conflict, stale_key, rotating, doc_too_large, quota_exceeded, share_quota_exceeded, no such document, no such collection, not_applied, and so on. |
+| `id` | string | yes |  |  |
+| `live` | boolean or null | no |  | With version_conflict: there is a live document. |
+| `max_bytes` | integer or null | no |  | With doc_too_large. |
+| `max_collections` | integer or null | no |  | With too_many_collections. |
+| `quota_bytes` | integer or null | no |  | With quota_exceeded and share_quota_exceeded. |
+| `repeated` | boolean | no |  | This exact write or delete was already here from an earlier send. |
+| `status` | integer | yes |  | What the single route would have answered: 200, 400, 404, 409 or 413. 424 not_applied: fine by itself, but atomic was set and another op was refused. |
+
 ### Collection
 
 | Field | Type | Required | Limits | Description |
@@ -3496,12 +3553,50 @@ The shapes the routes above refer to by name.
 | `updated_at` | string (date-time) | yes |  |  |
 | `version` | integer | yes |  | Goes up by one on every write and delete. A new document starts at its change number (seq), so one made again after its tombstone was purged never repeats an old version. |
 
+### DocDeleted
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `collection` | string | yes |  |  |
+| `deleted` | boolean | yes |  | The document was deleted: drop your copy. |
+| `id` | string | yes |  |  |
+| `repeated` | boolean | no |  | This exact delete was already done, by an earlier send whose answer was lost: nothing was deleted again. |
+| `seq` | integer | yes |  | Change number, for GET /api/changes?since=. |
+| `size` | integer | yes |  | Bytes of ciphertext; 0 for a delete. |
+| `updated_at` | string (date-time) | yes |  |  |
+| `version` | integer | yes |  | Goes up by one on every write and delete. A new document starts at its change number (seq), so one made again after its tombstone was purged never repeats an old version. |
+
+### DocFeedRow
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `body` | string | no |  | Only with include_body=true, and never on a delete. Standard base64 (with padding) of the client's envelope (see Doc). |
+| `collection` | string | yes |  |  |
+| `deleted` | boolean | yes |  | The document was deleted: drop your copy. |
+| `id` | string | yes |  |  |
+| `seq` | integer | yes |  | Change number, for GET /api/changes?since=. |
+| `size` | integer | yes |  | Bytes of ciphertext; 0 for a delete. |
+| `updated_at` | string (date-time) | yes |  |  |
+| `version` | integer | yes |  | Goes up by one on every write and delete. A new document starts at its change number (seq), so one made again after its tombstone was purged never repeats an old version. |
+
 ### DocMeta
 
 | Field | Type | Required | Limits | Description |
 |---|---|---|---|---|
 | `collection` | string | yes |  |  |
 | `id` | string | yes |  |  |
+| `seq` | integer | yes |  | Change number, for GET /api/changes?since=. |
+| `size` | integer | yes |  | Bytes of ciphertext; 0 for a delete. |
+| `updated_at` | string (date-time) | yes |  |  |
+| `version` | integer | yes |  | Goes up by one on every write and delete. A new document starts at its change number (seq), so one made again after its tombstone was purged never repeats an old version. |
+
+### DocWritten
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `collection` | string | yes |  |  |
+| `id` | string | yes |  |  |
+| `repeated` | boolean | no |  | This exact write was already here, from an earlier send whose answer was lost: nothing was written again. |
 | `seq` | integer | yes |  | Change number, for GET /api/changes?since=. |
 | `size` | integer | yes |  | Bytes of ciphertext; 0 for a delete. |
 | `updated_at` | string (date-time) | yes |  |  |

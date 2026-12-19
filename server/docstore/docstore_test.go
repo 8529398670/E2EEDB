@@ -28,6 +28,12 @@ func envelope( fill byte , size int ) ( body []byte ) {
 
 func version( n int64 ) *int64 { return &n }
 
+// changesOf is a page of an account's feed, without bodies.
+func changesOf( store *Store , user_id uint64 , since int64 , limit int ) ( docs []Doc , more bool , err error ) {
+	page , err := store.Changes( user_id , ChangesQuery{ Since: since , Limit: limit } )
+	return page.Docs , page.More , err
+}
+
 func TestSetGetVersions( t *testing.T ) {
 	store , _ := open( t )
 	first , err := store.Set( 1 , "notes" , "a" , envelope( 1 , 60 ) , nil , limits )
@@ -93,7 +99,7 @@ func TestUsersAreApart( t *testing.T ) {
 	if _ , err := store.Delete( 2 , "notes" , "a" , nil , nil ); errors.Is( err , ErrNotFound ) == false { t.Fatalf( "user 2 deleted user 1's doc: %v" , err ) }
 	collections , total , _ := store.Collections( 2 , 0 , 10 )
 	if total != 0 || len( collections ) != 0 { t.Fatalf( "user 2 sees collections: %+v" , collections ) }
-	changes , _ , _ := store.Changes( 2 , 0 , 10 )
+	changes , _ , _ := changesOf( store , 2 , 0 , 10 )
 	if len( changes ) != 0 { t.Fatalf( "user 2 sees changes: %+v" , changes ) }
 }
 
@@ -119,9 +125,9 @@ func TestListCollectionsAndChanges( t *testing.T ) {
 	usage , _ := store.Usage( 1 )
 	if usage.Bytes != 220 || usage.Docs != 3 { t.Fatalf( "usage: %+v" , usage ) }
 
-	changes , more , _ := store.Changes( 1 , 0 , 3 )
+	changes , more , _ := changesOf( store , 1 , 0 , 3 )
 	if len( changes ) != 3 || more == false || changes[ 0 ].ID != "c" { t.Fatalf( "changes page 1: %+v more %v" , changes , more ) }
-	changes , more , _ = store.Changes( 1 , changes[ 2 ].Seq , 3 )
+	changes , more , _ = changesOf( store , 1 , changes[ 2 ].Seq , 3 )
 	// b's row moved to the end when it was deleted: it is the one change left.
 	if len( changes ) != 1 || more || changes[ 0 ].ID != "b" || changes[ 0 ].Deleted == false {
 		t.Fatalf( "changes page 2 should end with b's tombstone: %+v more %v" , changes , more )
@@ -162,15 +168,15 @@ func TestSweep( t *testing.T ) {
 	// Nothing is old enough yet: the tombstone stays and a sync from 1 works.
 	swept , err := store.Sweep( time.Now() , 30 , 0 , func( id uint64 ) bool { return true } )
 	if err != nil || swept.Tombstones != 0 { t.Fatalf( "early sweep: %+v %v" , swept , err ) }
-	if _ , _ , err = store.Changes( 1 , 1 , 10 ); err != nil { t.Fatalf( "sync before purge: %v" , err ) }
+	if _ , _ , err = changesOf( store , 1 , 1 , 10 ); err != nil { t.Fatalf( "sync before purge: %v" , err ) }
 
 	// 31 days on, the tombstone goes, a client that never saw it must start
 	// again, one that did may carry on, and account 7 (deleted) is cleared.
 	swept , err = store.Sweep( time.Now().Add( 31 * 24 * time.Hour ) , 30 , 0 , func( id uint64 ) bool { return id == 1 } )
 	if err != nil || swept.Tombstones != 1 || swept.Accounts != 1 { t.Fatalf( "sweep: %+v %v" , swept , err ) }
-	if _ , _ , err = store.Changes( 1 , 1 , 10 ); errors.Is( err , ErrSyncExpired ) == false { t.Fatalf( "sync from before the purge: %v" , err ) }
-	if _ , _ , err = store.Changes( 1 , gone.Seq , 10 ); err != nil { t.Fatalf( "sync from the purged tombstone itself: %v" , err ) }
-	if _ , _ , err = store.Changes( 1 , 0 , 10 ); err != nil { t.Fatalf( "a fresh sync is never expired: %v" , err ) }
+	if _ , _ , err = changesOf( store , 1 , 1 , 10 ); errors.Is( err , ErrSyncExpired ) == false { t.Fatalf( "sync from before the purge: %v" , err ) }
+	if _ , _ , err = changesOf( store , 1 , gone.Seq , 10 ); err != nil { t.Fatalf( "sync from the purged tombstone itself: %v" , err ) }
+	if _ , _ , err = changesOf( store , 1 , 0 , 10 ); err != nil { t.Fatalf( "a fresh sync is never expired: %v" , err ) }
 	if _ , err = store.Get( 1 , "n" , "b" ); err != nil { t.Fatalf( "live doc swept: %v" , err ) }
 	if _ , err = store.Get( 7 , "n" , "x" ); errors.Is( err , ErrNotFound ) == false { t.Fatalf( "deleted account's doc kept: %v" , err ) }
 	if _ , err = store.GetKeyring( 7 ); errors.Is( err , ErrNotFound ) == false { t.Fatalf( "deleted account's keyring kept: %v" , err ) }
@@ -232,8 +238,8 @@ func TestChangeNumbersPerAccount( t *testing.T ) {
 
 	store.Delete( 2 , "n" , "y" , nil , nil )
 	if _ , err = store.Sweep( time.Now().Add( 31 * 24 * time.Hour ) , 30 , 0 , func( uint64 ) bool { return true } ); err != nil { t.Fatal( err ) }
-	if _ , _ , err = store.Changes( 2 , 1 , 10 ); errors.Is( err , ErrSyncExpired ) == false { t.Fatalf( "account 2 after its purge: %v" , err ) }
-	if _ , _ , err = store.Changes( 1 , 1 , 10 ); err != nil { t.Fatalf( "account 1 expired by account 2's purge: %v" , err ) }
+	if _ , _ , err = changesOf( store , 2 , 1 , 10 ); errors.Is( err , ErrSyncExpired ) == false { t.Fatalf( "account 2 after its purge: %v" , err ) }
+	if _ , _ , err = changesOf( store , 1 , 1 , 10 ); err != nil { t.Fatalf( "account 1 expired by account 2's purge: %v" , err ) }
 }
 
 // A scoped write is held to its share's limits, and the account's own limits

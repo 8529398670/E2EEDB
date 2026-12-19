@@ -213,6 +213,26 @@ migrate_config() {
   config_dir_run migrate -dir /work
 }
 
+# make_network creates docker.network when it is set and there is none by that
+# name yet. --internal gives it no route out: it only joins containers on this
+# machine. Does nothing when docker.network is empty.
+make_network() {
+  [ -n "${docker_network:-}" ] || return 0
+  if ! docker network inspect "$docker_network" >/dev/null 2>&1; then
+    echo "Creating the private Docker network ${docker_network}..."
+    docker network create --internal "$docker_network" >/dev/null
+  fi
+}
+
+# join_network puts the new container on docker.network, when it is set,
+# beside the default network and not instead of it: the published port and the
+# address server.trusted_proxies names stay the same. A restart keeps it.
+join_network() {
+  [ -n "${docker_network:-}" ] || return 0
+  docker network connect "$docker_network" "$docker_container"
+  echo "Joined ${docker_network}: containers there reach this one at http://${docker_container}:${server_port}"
+}
+
 # load_last_deployment sets the docker_* values (docker_container, docker_url,
 # ...) of the last successful docker/run.sh, from .run/docker.last: written on
 # the host, never mounted into the container, so -- unlike config.yaml, which

@@ -168,9 +168,9 @@ func docsDigest( t *testing.T , store *db.Store ) ( digest string ) {
 	if err != nil { t.Fatal( err ) }
 	hash := sha256.New()
 	for _ , user := range users {
-		changes , _ , err := docs.Changes( user.ID , 0 , 1000 )
+		page , err := docs.Changes( user.ID , docstore.ChangesQuery{ Limit: 1000 , Bodies: true } )
 		if err != nil { t.Fatal( err ) }
-		for _ , doc := range changes {
+		for _ , doc := range page.Docs {
 			io.WriteString( hash , strconv.FormatUint( user.ID , 10 ) + "/" + doc.Collection + "/" + doc.ID + "/" + strconv.FormatInt( doc.Version , 10 ) + "\n" )
 			hash.Write( doc.Body )
 		}

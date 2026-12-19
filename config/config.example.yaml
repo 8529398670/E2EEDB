@@ -163,6 +163,13 @@ server:
   rate_limit_max: 120              # [live]
   rate_limit_window_seconds: 60    # [live]
 
+  # Requests one API key may make per window, whatever address they come from,
+  # so an app that serves many people through one key is not held to one
+  # address's budget. It counts from a key's second request on: until a key has
+  # proved good, and again once it is revoked, its requests count against the
+  # address (rate_limit_max), so guessing at keys gets no more than that.
+  rate_limit_key_max: 600          # [live]
+
   # Signing in and joining through an invite link have their own budget, out
   # of the same window. Everyone behind one office network shares an address,
   # and each person joining makes several of these calls, so raise this before
@@ -326,6 +333,14 @@ docker:
   cpus: "1"
   pids_limit: 128
   tmpfs_size: 16m                  # the only writable path besides data_dir
+
+  # A private Docker network to join as well, so another app's container on the
+  # same machine can reach this one at http://<container>:<server.port> without
+  # going through the published port. docker/run.sh makes it when there is none
+  # by that name, with no way out to the internet of its own. The published port
+  # and the network above it stay as they are. Every container on the network
+  # can reach this server, so put only the apps that need it there. Empty: none.
+  network: ""
 
 # [scripts] Read by scripts/build.sh.
 build:

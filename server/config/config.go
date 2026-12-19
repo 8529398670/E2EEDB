@@ -156,6 +156,7 @@ type ServerSection struct {
 	ProxyHeader            string   `yaml:"proxy_header"`
 	BodyLimitBytes         int    `yaml:"body_limit_bytes"`
 	RateLimitMax           int    `yaml:"rate_limit_max"`
+	RateLimitKeyMax        int    `yaml:"rate_limit_key_max"`
 	RateLimitWindowSeconds int    `yaml:"rate_limit_window_seconds"`
 	RateLimitSignInMax     int    `yaml:"rate_limit_signin_max"`
 	ControlSocket          bool   `yaml:"control_socket"`
@@ -233,6 +234,7 @@ type DockerSection struct {
 	CPUs        string `yaml:"cpus"`
 	PidsLimit   int    `yaml:"pids_limit"`
 	TmpfsSize   string `yaml:"tmpfs_size"`
+	Network     string `yaml:"network"`
 }
 
 type BuildSection struct {
@@ -378,6 +380,8 @@ type Config struct {
 	EncryptAtRest bool
 
 	RateLimitMax    int
+	// RateLimitKeyMax is one API key's own budget, once it has proved good.
+	RateLimitKeyMax int
 	RateLimitWindow time.Duration
 	// Maintenance is server.maintenance: read it through MaintenanceMode.
 	Maintenance string
@@ -715,6 +719,10 @@ func Current() ( file *File , path string , exists bool , err error ) {
 	return
 }
 
+// builtInNetworks are the networks Docker makes itself: the container is on
+// bridge already, and host or none cannot be joined beside it.
+var builtInNetworks = map[ string ]bool{ "bridge": true , "host": true , "none": true , "default": true }
+
 var (
 	imagePattern     = regexp.MustCompile( `^[a-z0-9]([a-z0-9._-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*$` )
 	containerPattern = regexp.MustCompile( `^[a-zA-Z0-9][a-zA-Z0-9_.-]*$` )
@@ -788,6 +796,7 @@ func ( file *File ) Validate() ( err error ) {
 	}
 	check( server.BodyLimitBytes > 0 , "server.body_limit_bytes must be positive" )
 	check( server.RateLimitMax > 0 , "server.rate_limit_max must be positive" )
+	check( server.RateLimitKeyMax > 0 , "server.rate_limit_key_max must be positive" )
 	check( server.RateLimitWindowSeconds > 0 , "server.rate_limit_window_seconds must be positive" )
 	check( server.RateLimitSignInMax > 0 , "server.rate_limit_signin_max must be positive" )
 	check( server.Maintenance == MaintenanceNone || server.Maintenance == MaintenanceReadOnly || server.Maintenance == MaintenanceFull ,
@@ -844,6 +853,8 @@ func ( file *File ) Validate() ( err error ) {
 	check( cpusPattern.MatchString( docker.CPUs ) , "docker.cpus must be a number like 1 or 0.5, got %q" , docker.CPUs )
 	check( docker.PidsLimit > 0 , "docker.pids_limit must be positive" )
 	check( sizePattern.MatchString( docker.TmpfsSize ) , "docker.tmpfs_size must look like 16m, got %q" , docker.TmpfsSize )
+	check( docker.Network == "" || ( containerPattern.MatchString( docker.Network ) && builtInNetworks[ docker.Network ] == false ) ,
+		"docker.network must be empty or the name of a network of its own (not bridge, host or none), got %q" , docker.Network )
 
 	build := file.Build
 	check( binaryPattern.MatchString( build.BinaryName ) , "build.binary_name %q must be a plain file name" , build.BinaryName )
@@ -1234,6 +1245,7 @@ func build( file *File , path string , paths Paths , secret_key string ) ( cfg *
 		EncryptAtRest: file.Server.EncryptAtRest,
 
 		RateLimitMax:    file.Server.RateLimitMax,
+		RateLimitKeyMax: file.Server.RateLimitKeyMax,
 		RateLimitWindow: seconds( file.Server.RateLimitWindowSeconds ),
 		RateLimitSignInMax: file.Server.RateLimitSignInMax,
 		BodyLimit:       file.Server.BodyLimitBytes,

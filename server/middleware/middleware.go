@@ -5,6 +5,7 @@
 package middleware
 
 import (
+	sha256 "crypto/sha256"
 	log "log"
 	netip "net/netip"
 	path "path"
@@ -19,6 +20,7 @@ import (
 
 	config "github.com/8529398670/E2EEDB/server/config"
 	logs "github.com/8529398670/E2EEDB/server/logs"
+	security "github.com/8529398670/E2EEDB/server/security"
 )
 
 // robotsPolicy keeps every response out of search results.
@@ -172,8 +174,15 @@ func normalisedPath( request_path string ) ( normalised string ) {
 // means a page full of API calls cannot lock someone out of signing in, and
 // guessing at sign-in does not get the budget the rest of the app has.
 //
+// An API key has its own budget (server.rate_limit_key_max), whatever
+// address it comes from, so one app serving many people through one key is
+// not held to one address's. Only a key that has proved good gets it: this
+// runs before any credential is looked up, so a request whose key did not
+// resolve lately counts against its address, like anyone's, and guessing at
+// keys never gets past that (knownKeys).
+//
 // The budgets and the window are read per request, so an edit to any of
-// server.rate_limit_max, rate_limit_signin_max, rate_limit_upload_max or
+// server.rate_limit_max, rate_limit_key_max, rate_limit_signin_max, rate_limit_upload_max or
 // rate_limit_window_seconds applies at once.
 //
 // A budget belongs to an address, or for IPv6 to its /64 (rateKey): one home
@@ -187,7 +196,7 @@ func normalisedPath( request_path string ) ( normalised string ) {
 // those 429s would otherwise appear nowhere.
 func RateLimit( settings *config.Holder , logger *logs.Logger ) ( handler fiber.Handler ) {
 	refusals := &limitNotices{ last: map[ string ]time.Time{} }
-	limited := func( prefix string , limit func( cfg *config.Config ) int ) ( result fiber.Handler ) {
+	limited := func( prefix string , who func( c fiber.Ctx ) string , limit func( cfg *config.Config ) int ) ( result fiber.Handler ) {
 		result = limiter.New( limiter.Config{
 			MaxFunc: func( fiber.Ctx ) ( max int ) {
 				max = limit( settings.Get() )
@@ -198,11 +207,12 @@ func RateLimit( settings *config.Holder , logger *logs.Logger ) ( handler fiber.
 				return
 			},
 			KeyGenerator: func( c fiber.Ctx ) ( key string ) {
-				key = prefix + rateKey( c.IP() )
+				key = prefix + who( c )
 				return
 			},
 			LimitReached: func( c fiber.Ctx ) ( err error ) {
-				refusals.note( c , logger , strings.TrimSuffix( prefix , ":" ) , rateKey( c.IP() ) , settings.Get().RateLimitWindow )
+				c.Locals( refusedLocal , true )
+				refusals.note( c , logger , strings.TrimSuffix( prefix , ":" ) , who( c ) , settings.Get().RateLimitWindow )
 				// Through the ErrorHandler: a page load gets the error page,
 				// and everything else the usual JSON.
 				err = fiber.ErrTooManyRequests
@@ -211,8 +221,11 @@ func RateLimit( settings *config.Holder , logger *logs.Logger ) ( handler fiber.
 		} )
 		return
 	}
-	general := limited( "general:" , func( cfg *config.Config ) int { return cfg.RateLimitMax } )
-	sign_in := limited( "sign-in:" , func( cfg *config.Config ) int { return cfg.RateLimitSignInMax } )
+	address := func( c fiber.Ctx ) string { return rateKey( c.IP() ) }
+	known := &knownKeys{ keys: map[ [ 32 ]byte ]knownKey{} }
+	general := limited( "general:" , address , func( cfg *config.Config ) int { return cfg.RateLimitMax } )
+	sign_in := limited( "sign-in:" , address , func( cfg *config.Config ) int { return cfg.RateLimitSignInMax } )
+	by_key := limited( "key:" , func( c fiber.Ctx ) string { return fiber.Locals[ string ]( c , keyLocal ) } , func( cfg *config.Config ) int { return cfg.RateLimitKeyMax } )
 
 	var warned atomic.Bool
 	handler = func( c fiber.Ctx ) ( err error ) {
@@ -223,11 +236,83 @@ func RateLimit( settings *config.Holder , logger *logs.Logger ) ( handler fiber.
 		case budgetSignIn:
 			err = sign_in( c )
 		default:
-			err = general( c )
+			credential := c.Get( fiber.HeaderAuthorization )
+			if credential == "" { return general( c ) }
+			hash := sha256.Sum256( []byte( credential ) )
+			if key_id , found := known.find( hash ); found {
+				c.Locals( keyLocal , key_id )
+				err = by_key( c )
+			} else {
+				err = general( c )
+			}
+			// A request a budget refused never got as far as its key.
+			if c.Locals( refusedLocal ) != nil { return }
+			if key := security.APIKeyFrom( c ); key != nil {
+				known.keep( hash , key.ID )
+			} else {
+				known.forget( hash )
+			}
 		}
 		return
 	}
 	return
+}
+
+// What RateLimit leaves on a request for itself: the id of the known key it
+// carries, and that a budget refused it.
+const (
+	keyLocal     = "rate_limit_key"
+	refusedLocal = "rate_limit_refused"
+)
+
+// knownKeys remembers which Authorization headers resolved to an API key
+// lately, by hash, so RateLimit can count such a request against its key
+// before anything is looked up. It decides only which budget a request
+// spends: every request's key is still checked in full, and one that stops
+// resolving (revoked, expired, switched off) is forgotten at once.
+type knownKeys struct {
+	lock sync.Mutex
+	keys map[ [ 32 ]byte ]knownKey
+}
+
+type knownKey struct {
+	id    string
+	until time.Time
+}
+
+const (
+	// knownKeyTime is how long a key is remembered after its last request.
+	knownKeyTime = time.Hour
+	// maxKnownKeys bounds the memory. Past it a key new to the list keeps
+	// counting against its address until others run out.
+	maxKnownKeys = 10000
+)
+
+func ( known *knownKeys ) find( hash [ 32 ]byte ) ( id string , found bool ) {
+	known.lock.Lock()
+	defer known.lock.Unlock()
+	key , held := known.keys[ hash ]
+	if held && time.Now().Before( key.until ) { id , found = key.id , true }
+	return
+}
+
+func ( known *knownKeys ) keep( hash [ 32 ]byte , id string ) {
+	now := time.Now()
+	known.lock.Lock()
+	defer known.lock.Unlock()
+	if _ , held := known.keys[ hash ]; held == false && len( known.keys ) >= maxKnownKeys {
+		for other , key := range known.keys {
+			if now.Before( key.until ) == false { delete( known.keys , other ) }
+		}
+		if len( known.keys ) >= maxKnownKeys { return }
+	}
+	known.keys[ hash ] = knownKey{ id: id , until: now.Add( knownKeyTime ) }
+}
+
+func ( known *knownKeys ) forget( hash [ 32 ]byte ) {
+	known.lock.Lock()
+	delete( known.keys , hash )
+	known.lock.Unlock()
 }
 
 // rateKey is who a budget belongs to: an IPv4 address as it is, an IPv6

@@ -375,6 +375,9 @@ func commandShell( arguments []string ) ( err error ) {
 			{ "server_secure_cookies" , strconv.FormatBool( file.Server.SecureCookies ) },
 			{ "server_trust_proxy" , strconv.FormatBool( file.Server.TrustProxy ) },
 		}
+		// Only when set, so the settings text confirm_docker_changes compares
+		// does not change for a deployment that never asked for one.
+		if docker.Network != "" { lines = append( lines , [2]string{ "docker_network" , docker.Network } ) }
 		docker_url , docker_url_source := DockerURL( file )
 		lines = append( lines , [2]string{ "docker_url" , docker_url } , [2]string{ "docker_url_source" , docker_url_source } )
 	case "build":

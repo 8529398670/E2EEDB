@@ -546,6 +546,7 @@ func ( store *Store ) MoveDoc( user_id uint64 , from string , id string , to str
 		}
 		if tx_err = checkEnvelopeKey( tx , user_id , to , body ); tx_err != nil { return }
 		if gone , tx_err = deleteTx( tx , user_id , from , id , nil , now ); tx_err != nil { return }
+		if _ , tx_err = tx.Exec( `UPDATE docs SET moved = 1 WHERE user_id = ? AND collection = ? AND doc_id = ?` , user_id , from , id ); tx_err != nil { return }
 		moved , tx_err = setTx( tx , user_id , to , to_id , body , version0() , limits , now )
 		return
 	} )

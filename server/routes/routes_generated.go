@@ -410,9 +410,9 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 	} , handlers.getAPIDoc , handlers.Guard.RequireLogin )
 	apidoc.Mount( app , "GET" , "/api/changes" , apidoc.Op{
 		Summary: "What changed since you last synced",
-		Description: "Every write and delete in your account after change number since, oldest first, without bodies. Start from 0, keep calling with next_since while more is true, and save next_since for next time. 410 sync_expired: deletes you never saw have been purged; start again from 0.",
+		Description: "Every write and delete in your account after change number since, oldest first; an access key sees its own folder and those under it. Start from 0, keep calling with next_since while more is true, and save feed and next_since for next time. Start again from 0 when feed is not the one you saved, and on 410 sync_expired: deletes you never saw have been purged, or the account's change numbers are behind yours.",
 		Tag: "Documents",
-		Errors: []int{ 400 , 401 , 410 },
+		Errors: []int{ 400 , 401 , 404 , 410 },
 	} , handlers.listChanges , handlers.Guard.RequireLogin )
 	apidoc.Mount( app , "GET" , "/api/collections" , apidoc.Op{
 		Summary: "Your collections",
@@ -451,13 +451,13 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 	} , handlers.getDoc , handlers.Guard.RequireLogin )
 	apidoc.Mount( app , "POST" , "/api/collections/{collection}/docs/{doc_id}" , apidoc.Op{
 		Summary: "Create or replace a document",
-		Description: "Too big is 413 doc_too_large (with max_bytes), over your quota 413 quota_exceeded (with quota_bytes).",
+		Description: "Too big is 413 doc_too_large (with max_bytes), over your quota 413 quota_exceeded (with quota_bytes). Safe to send again after a lost answer: with if_version and the same sealed body, it answers 200 with repeated and writes nothing twice. Seal again only to change the document.",
 		Tag: "Documents",
 		Errors: []int{ 400 , 401 , 403 , 409 , 413 },
 	} , handlers.setDoc , handlers.Guard.RequireLogin )
 	apidoc.Mount( app , "POST" , "/api/collections/{collection}/docs/{doc_id}/delete" , apidoc.Op{
 		Summary: "Delete a document",
-		Description: "Leaves a tombstone that GET /api/changes reports for docs.tombstone_days. Writing the document again with if_version 0 brings it back.",
+		Description: "Leaves a tombstone that GET /api/changes reports for docs.tombstone_days. Writing the document again with if_version 0 brings it back. Safe to send again after a lost answer when it has if_version: the delete that already happened answers 200 with repeated, until its tombstone is purged. Without if_version a second delete is 404.",
 		Tag: "Documents",
 		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
 	} , handlers.deleteDoc , handlers.Guard.RequireLogin )
@@ -485,6 +485,12 @@ func ( handlers *Handlers ) mountDeclared( app *fiber.App ) {
 		Tag: "Documents",
 		Errors: []int{ 400 , 401 , 403 , 404 , 409 },
 	} , handlers.commitRotation , handlers.Guard.RequireLogin )
+	apidoc.Mount( app , "POST" , "/api/docs/batch" , apidoc.Op{
+		Summary: "Write and delete many documents",
+		Description: "Up to 100 writes and deletes, run in order in one transaction, each with its own if_version. 200 carries one result for each op, in order: look at every status, since some may be refused while the rest applied. With atomic, 200 means all of them applied; otherwise 409 batch_refused carries the same results and nothing was written. Safe to send again as it was after a lost answer: what already landed answers 200 with repeated. The same document twice in one batch is 400. Each document may be up to max_doc_bytes and the whole request up to max_body_bytes (both in GET /api/collections); a longer request is 413 with nothing applied.",
+		Tag: "Documents",
+		Errors: []int{ 400 , 401 , 403 , 404 , 409 , 413 },
+	} , handlers.batchDocs , handlers.Guard.RequireLogin )
 	apidoc.Mount( app , "GET" , "/api/health" , apidoc.Op{
 		Summary: "Is the process up",
 		Tag: "Monitoring",

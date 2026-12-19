@@ -325,6 +325,117 @@
         ],
         "type": "object"
       },
+      "BatchOp": {
+        "properties": {
+          "body": {
+            "description": "For a set: standard base64 (with padding) of the client's envelope (see Doc).",
+            "type": "string"
+          },
+          "collection": {
+            "description": "The collection's id: 1-64 of A-Z a-z 0-9 _ -",
+            "type": "string"
+          },
+          "id": {
+            "description": "The document's id: 1-128 of A-Z a-z 0-9 _ - (no dots).",
+            "type": "string"
+          },
+          "if_version": {
+            "description": "As on the single routes: for a set, 0 means only if there is no live document; for a delete, 1 or more. Send it, or a repeated send cannot be told from a new one.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "op": {
+            "enum": [
+              "set",
+              "delete"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection",
+          "id",
+          "op"
+        ],
+        "type": "object"
+      },
+      "BatchResult": {
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "current_version": {
+            "description": "With version_conflict; 0 when there is no live document.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "doc": {
+            "description": "On 200: the document as it is now, or its tombstone.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DocChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "description": "version_conflict, stale_key, rotating, doc_too_large, quota_exceeded, share_quota_exceeded, no such document, no such collection, not_applied, and so on.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "live": {
+            "description": "With version_conflict: there is a live document.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_bytes": {
+            "description": "With doc_too_large.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_collections": {
+            "description": "With too_many_collections.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "quota_bytes": {
+            "description": "With quota_exceeded and share_quota_exceeded.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "repeated": {
+            "description": "This exact write or delete was already here from an earlier send.",
+            "type": "boolean"
+          },
+          "status": {
+            "description": "What the single route would have answered: 200, 400, 404, 409 or 413. 424 not_applied: fine by itself, but atomic was set and another op was refused.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "collection",
+          "id",
+          "status"
+        ],
+        "type": "object"
+      },
       "Collection": {
         "properties": {
           "by_key": {
@@ -454,6 +565,94 @@
         ],
         "type": "object"
       },
+      "DocDeleted": {
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "deleted": {
+            "description": "The document was deleted: drop your copy.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "repeated": {
+            "description": "This exact delete was already done, by an earlier send whose answer was lost: nothing was deleted again.",
+            "type": "boolean"
+          },
+          "seq": {
+            "description": "Change number, for GET /api/changes?since=.",
+            "type": "integer"
+          },
+          "size": {
+            "description": "Bytes of ciphertext; 0 for a delete.",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "description": "Goes up by one on every write and delete. A new document starts at its change number (seq), so one made again after its tombstone was purged never repeats an old version.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "collection",
+          "deleted",
+          "id",
+          "seq",
+          "size",
+          "updated_at",
+          "version"
+        ],
+        "type": "object"
+      },
+      "DocFeedRow": {
+        "properties": {
+          "body": {
+            "description": "Only with include_body=true, and never on a delete. Standard base64 (with padding) of the client's envelope (see Doc).",
+            "type": "string"
+          },
+          "collection": {
+            "type": "string"
+          },
+          "deleted": {
+            "description": "The document was deleted: drop your copy.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "description": "Change number, for GET /api/changes?since=.",
+            "type": "integer"
+          },
+          "size": {
+            "description": "Bytes of ciphertext; 0 for a delete.",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "description": "Goes up by one on every write and delete. A new document starts at its change number (seq), so one made again after its tombstone was purged never repeats an old version.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "collection",
+          "deleted",
+          "id",
+          "seq",
+          "size",
+          "updated_at",
+          "version"
+        ],
+        "type": "object"
+      },
       "DocMeta": {
         "properties": {
           "collection": {
@@ -461,6 +660,45 @@
           },
           "id": {
             "type": "string"
+          },
+          "seq": {
+            "description": "Change number, for GET /api/changes?since=.",
+            "type": "integer"
+          },
+          "size": {
+            "description": "Bytes of ciphertext; 0 for a delete.",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "description": "Goes up by one on every write and delete. A new document starts at its change number (seq), so one made again after its tombstone was purged never repeats an old version.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "collection",
+          "id",
+          "seq",
+          "size",
+          "updated_at",
+          "version"
+        ],
+        "type": "object"
+      },
+      "DocWritten": {
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "repeated": {
+            "description": "This exact write was already here, from an earlier send whose answer was lost: nothing was written again.",
+            "type": "boolean"
           },
           "seq": {
             "description": "Change number, for GET /api/changes?since=.",
@@ -7134,7 +7372,7 @@
     },
     "/api/changes": {
       "get": {
-        "description": "Every write and delete in your account after change number since, oldest first, without bodies. Start from 0, keep calling with next_since while more is true, and save next_since for next time. 410 sync_expired: deletes you never saw have been purged; start again from 0.",
+        "description": "Every write and delete in your account after change number since, oldest first; an access key sees its own folder and those under it. Start from 0, keep calling with next_since while more is true, and save feed and next_since for next time. Start again from 0 when feed is not the one you saved, and on 410 sync_expired: deletes you never saw have been purged, or the account's change numbers are behind yours.",
         "operationId": "get_api_changes",
         "parameters": [
           {
@@ -7156,6 +7394,17 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "description": "Add each live document's ciphertext. A page with bodies stops early at 8 MiB of them; more then says so.",
+            "in": "query",
+            "name": "include_body",
+            "schema": {
+              "enum": [
+                "true"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -7166,9 +7415,13 @@
                   "properties": {
                     "changes": {
                       "items": {
-                        "$ref": "#/components/schemas/DocChange"
+                        "$ref": "#/components/schemas/DocFeedRow"
                       },
                       "type": "array"
+                    },
+                    "feed": {
+                      "description": "Names this run of change numbers. Save it with next_since. If it is ever a different one, a backup was restored or the account was imported here: forget next_since and start again from 0, keeping any writes you have not sent yet.",
+                      "type": "string"
                     },
                     "more": {
                       "description": "Another page is waiting.",
@@ -7181,6 +7434,7 @@
                   },
                   "required": [
                     "changes",
+                    "feed",
                     "more",
                     "next_since"
                   ],
@@ -7195,6 +7449,9 @@
           },
           "401": {
             "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
           },
           "410": {
             "$ref": "#/components/responses/E410"
@@ -7317,6 +7574,14 @@
                     "doc_count": {
                       "type": "integer"
                     },
+                    "max_batch": {
+                      "description": "Most writes and deletes one POST /api/docs/batch may carry.",
+                      "type": "integer"
+                    },
+                    "max_body_bytes": {
+                      "description": "Largest one request may be, as sent: the whole JSON body, base64 included. Split a batch to stay under it.",
+                      "type": "integer"
+                    },
                     "max_collections": {
                       "description": "Most folders an account may have; for an access key, its shared folder (0: only the account's limit).",
                       "type": "integer"
@@ -7358,6 +7623,8 @@
                   "required": [
                     "collections",
                     "doc_count",
+                    "max_batch",
+                    "max_body_bytes",
                     "max_collections",
                     "max_depth",
                     "max_doc_bytes",
@@ -7953,7 +8220,7 @@
         ]
       },
       "post": {
-        "description": "Too big is 413 doc_too_large (with max_bytes), over your quota 413 quota_exceeded (with quota_bytes).",
+        "description": "Too big is 413 doc_too_large (with max_bytes), over your quota 413 quota_exceeded (with quota_bytes). Safe to send again after a lost answer: with if_version and the same sealed body, it answers 200 with repeated and writes nothing twice. Seal again only to change the document.",
         "operationId": "post_api_collections_collection_docs_doc_id",
         "parameters": [
           {
@@ -7994,7 +8261,7 @@
                     "type": "string"
                   },
                   "if_version": {
-                    "description": "Write only if the document is at this version: 0 means only if there is no live document. Absent: unconditional. A mismatch is 409 version_conflict with current_version and live.",
+                    "description": "Write only if the document is at this version: 0 means only if there is no live document. Absent: unconditional. A mismatch is 409 version_conflict with current_version and live, unless the live document is byte for byte this body: then this is a write sent again, answered with repeated.",
                     "minimum": 0,
                     "type": [
                       "integer",
@@ -8016,7 +8283,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DocMeta"
+                  "$ref": "#/components/schemas/DocWritten"
                 }
               }
             },
@@ -8060,7 +8327,7 @@
     },
     "/api/collections/{collection}/docs/{doc_id}/delete": {
       "post": {
-        "description": "Leaves a tombstone that GET /api/changes reports for docs.tombstone_days. Writing the document again with if_version 0 brings it back.",
+        "description": "Leaves a tombstone that GET /api/changes reports for docs.tombstone_days. Writing the document again with if_version 0 brings it back. Safe to send again after a lost answer when it has if_version: the delete that already happened answers 200 with repeated, until its tombstone is purged. Without if_version a second delete is 404.",
         "operationId": "post_api_collections_collection_docs_doc_id_delete",
         "parameters": [
           {
@@ -8097,7 +8364,7 @@
                     "type": "string"
                   },
                   "if_version": {
-                    "description": "Delete only if the document is at this version. Absent: unconditional.",
+                    "description": "Delete only if the document is at this version. Absent: unconditional. If a delete of exactly that version already happened, this is one sent again, answered with repeated.",
                     "minimum": 1,
                     "type": [
                       "integer",
@@ -8116,7 +8383,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DocChange"
+                  "$ref": "#/components/schemas/DocDeleted"
                 }
               }
             },
@@ -8591,6 +8858,110 @@
           }
         ],
         "summary": "Finish rotating a collection's keys",
+        "tags": [
+          "Documents"
+        ]
+      }
+    },
+    "/api/docs/batch": {
+      "post": {
+        "description": "Up to 100 writes and deletes, run in order in one transaction, each with its own if_version. 200 carries one result for each op, in order: look at every status, since some may be refused while the rest applied. With atomic, 200 means all of them applied; otherwise 409 batch_refused carries the same results and nothing was written. Safe to send again as it was after a lost answer: what already landed answers 200 with repeated. The same document twice in one batch is 400. Each document may be up to max_doc_bytes and the whole request up to max_body_bytes (both in GET /api/collections); a longer request is 413 with nothing applied.",
+        "operationId": "post_api_docs_batch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "atomic": {
+                    "description": "All or nothing: one refusal and none of them is applied (409 batch_refused). Default false: each stands alone.",
+                    "type": "boolean"
+                  },
+                  "csrf_token": {
+                    "description": "From GET /api/me. Browser sessions only.",
+                    "type": "string"
+                  },
+                  "if_feed": {
+                    "description": "The feed from GET /api/changes these were made against. 409 feed_changed, with nothing applied, when the account's is another one now: its versions went back, so an old if_version could match by accident.",
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  "ops": {
+                    "description": "Run in order. Each document at most once.",
+                    "items": {
+                      "$ref": "#/components/schemas/BatchOp"
+                    },
+                    "maxItems": 100,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "ops"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "results": {
+                      "description": "One for each op, in the same order.",
+                      "items": {
+                        "$ref": "#/components/schemas/BatchResult"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "results"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "409": {
+            "$ref": "#/components/responses/E409"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Write and delete many documents",
         "tags": [
           "Documents"
         ]

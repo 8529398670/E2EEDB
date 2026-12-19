@@ -69,7 +69,7 @@ func TestDeleteBigCollectionIsQuickAndBlocksNobody( t *testing.T ) {
 	seen := map[ int64 ]bool{}
 	for since , more := int64( 0 ) , true ; more ; {
 		var page []Doc
-		if page , more , err = store.Changes( 1 , since , 5000 ); err != nil { t.Fatal( err ) }
+		if page , more , err = changesOf( store , 1 , since , 5000 ); err != nil { t.Fatal( err ) }
 		for _ , change := range page {
 			if change.Deleted == false || seen[ change.Seq ] { t.Fatalf( "change %+v" , change ) }
 			seen[ change.Seq ] = true
@@ -214,15 +214,15 @@ func TestSweepCapsTombstones( t *testing.T ) {
 		store.Delete( 1 , "notes" , id , nil , nil )
 	}
 	store.Set( 1 , "notes" , "live" , envelope( 1 , 60 ) , nil , limits )
-	all , _ , _ := store.Changes( 1 , 0 , 100 )
+	all , _ , _ := changesOf( store , 1 , 0 , 100 )
 	swept , err := store.Sweep( time.Now() , 30 , 5 , func( uint64 ) bool { return true } )
 	if err != nil || swept.Tombstones != 7 { t.Fatalf( "swept %+v %v" , swept , err ) }
 	usage , _ := store.Usage( 1 )
 	if usage.Tombstones != 5 || usage.Docs != 1 { t.Fatalf( "usage after: %+v" , usage ) }
 	// A client that synced before the purged ones has to start again; one
 	// that saw them carries on.
-	if _ , _ , err = store.Changes( 1 , all[ 0 ].Seq , 100 ); errors.Is( err , ErrSyncExpired ) == false { t.Fatalf( "old sync: %v" , err ) }
-	if _ , _ , err = store.Changes( 1 , all[ 6 ].Seq , 100 ); err != nil { t.Fatalf( "sync past the purge: %v" , err ) }
+	if _ , _ , err = changesOf( store , 1 , all[ 0 ].Seq , 100 ); errors.Is( err , ErrSyncExpired ) == false { t.Fatalf( "old sync: %v" , err ) }
+	if _ , _ , err = changesOf( store , 1 , all[ 6 ].Seq , 100 ); err != nil { t.Fatalf( "sync past the purge: %v" , err ) }
 	checkTotals( t , store )
 }
 

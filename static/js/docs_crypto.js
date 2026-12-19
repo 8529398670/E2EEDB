@@ -24,6 +24,8 @@
 const DocsCrypto = {
   sodium: null,
   loading: null,
+  // Where the page serves vendor/sodium.js.
+  SODIUM_PATH: "/vendor/sodium.js",
 
   ENVELOPE_MASTER: 1,
   ENVELOPE_COLLECTION: 2,
@@ -53,19 +55,25 @@ const DocsCrypto = {
       };
       window.libsodium_mod = module;
       const script = document.createElement( "script" );
-      script.src = "/vendor/sodium.js";
+      script.src = this.SODIUM_PATH;
       script.onload = () => {
         window.sodium.ready.then( () => {
           this.sodium = window.sodium;
           resolve( this.sodium );
         } , reject );
       };
-      script.onerror = () => reject( new Error( I18n.get( "docs.error_load" ) ) );
+      script.onerror = () => reject( new Error( this.message( "load" ) ) );
       document.head.appendChild( script );
     } );
     // A failed load can be tried again.
     this.loading.catch( () => { this.loading = null; } );
     return this.loading;
+  },
+
+  // What an error says: the page's own words for code (language.yaml,
+  // docs.error_<code>), or just the code in an app without this one's I18n.
+  message( code ) {
+    return typeof I18n === "undefined" ? code : I18n.get( "docs.error_" + code );
   },
 
   b64( bytes ) {
@@ -163,7 +171,7 @@ const DocsCrypto = {
   open( key , collection , id , body ) {
     const sodium = this.sodium;
     const fail = ( code ) => {
-      const error = new Error( I18n.get( "docs.error_" + code ) );
+      const error = new Error( this.message( code ) );
       error.code = code;
       return error;
     };
@@ -182,7 +190,7 @@ const DocsCrypto = {
   },
 
   fail( code ) {
-    const error = new Error( I18n.get( "docs.error_" + code ) );
+    const error = new Error( this.message( code ) );
     error.code = code;
     return error;
   },
@@ -498,7 +506,7 @@ const DocsCrypto = {
   unwrap( text , passphrase ) {
     const sodium = this.sodium;
     const fail = ( code ) => {
-      const error = new Error( I18n.get( "docs.error_" + ( code === "wrong_key" ? "passphrase" : code ) ) );
+      const error = new Error( this.message( code === "wrong_key" ? "passphrase" : code ) );
       error.code = code;
       return error;
     };
