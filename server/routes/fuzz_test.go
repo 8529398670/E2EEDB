@@ -89,6 +89,8 @@ func FuzzScopedKeyStaysInside( f *testing.F ) {
 		{ "POST" , "docs/batch" , `{"ops":[{"op":"set","collection":"shared","id":"n1","body":"` + fakeCollectionEnvelope( 9 ) + `"},{"op":"delete","collection":"shared","id":"s1"}]}` },
 		{ "POST" , "docs/batch" , `{"ops":[{"op":"set","collection":"private","id":"p1","body":"` + fakeCollectionEnvelope( 9 ) + `"},{"op":"delete","collection":"private","id":"p1"}]}` },
 		{ "POST" , "docs/batch" , `{"atomic":true,"ops":[{"op":"set","collection":"AAAAAAAAAAAAAAAAAAAAAC","id":"n1","body":"` + fakeCollectionEnvelope( 9 ) + `"}]}` },
+		{ "POST" , "docs/get" , `{"docs":[{"collection":"private","id":"p1"},{"collection":"shared","id":"s1"},{"collection":"inner","id":"n1"}]}` },
+		{ "GET" , "docs/access" , `` },
 		{ "POST" , "collections/shared/rotate" , `{"locks":{"shared":"x"}}` },
 		{ "POST" , "collections/shared/docs/..%2f..%2fprivate%2fdocs%2fp1" , `{}` },
 		{ "GET" , "keyring" , `` },
@@ -99,7 +101,7 @@ func FuzzScopedKeyStaysInside( f *testing.F ) {
 	}
 
 	allowed := func( route string ) bool {
-		return route == "/api/collections" || strings.HasPrefix( route , "/api/collections/" ) || route == "/api/changes" || route == "/api/docs/batch"
+		return route == "/api/collections" || strings.HasPrefix( route , "/api/collections/" ) || route == "/api/changes" || strings.HasPrefix( route , "/api/docs/" )
 	}
 	f.Fuzz( func( t *testing.T , post bool , route string , body []byte , write bool ) {
 		method , key := http.MethodGet , scoped[ 0 ]
@@ -112,6 +114,8 @@ func FuzzScopedKeyStaysInside( f *testing.F ) {
 		if len( route ) > 2048 || strings.IndexFunc( route , func( r rune ) bool { return r <= ' ' || r == 0x7f } ) >= 0 { return }
 		request , err := http.NewRequest( method , "/api/" + route , bytes.NewReader( body ) )
 		if err != nil { return }
+		// A stream has no end to wait for; TestListen covers what it tells.
+		if path.Clean( request.URL.Path ) == "/api/docs/stream" { return }
 		request.Header.Set( "Content-Type" , "application/json" )
 		request.Header.Set( "Authorization" , "Bearer " + key )
 		seq_before , _ := docs.TreeSeq( fixture.alice.ID )

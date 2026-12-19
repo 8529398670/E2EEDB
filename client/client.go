@@ -20,14 +20,12 @@
 package client
 
 import (
-	bytes "bytes"
 	context "context"
 	rand "crypto/rand"
 	base64 "encoding/base64"
 	json "encoding/json"
 	errors "errors"
 	fmt "fmt"
-	io "io"
 	http "net/http"
 	url "net/url"
 	strconv "strconv"
@@ -161,6 +159,9 @@ type Client struct {
 	marks map[ string ]epochMark
 	statePath  string
 	stateMutex sync.Mutex
+	// retries is how many more times a request is sent after one that got no
+	// good answer (retry.go).
+	retries int
 }
 
 // Option changes how a Client is made.
@@ -195,7 +196,7 @@ func NewScoped( baseURL string , token string , options ...Option ) ( client *Cl
 }
 
 func newClient( baseURL string , apiKey string , key *Key , options []Option ) ( client *Client ) {
-	client = &Client{ base: strings.TrimRight( baseURL , "/" ) , apiKey: apiKey , key: key , http: &http.Client{ Timeout: 30 * time.Second } , keys: map[ string ]*CollectionKey{} , next: map[ string ]*CollectionKey{} , marks: map[ string ]epochMark{} }
+	client = &Client{ base: strings.TrimRight( baseURL , "/" ) , apiKey: apiKey , key: key , http: &http.Client{ Timeout: 30 * time.Second } , retries: defaultRetries , keys: map[ string ]*CollectionKey{} , next: map[ string ]*CollectionKey{} , marks: map[ string ]epochMark{} }
 	for _ , option := range options {
 		option( client )
 	}
@@ -376,7 +377,7 @@ func ( client *Client ) List( ctx context.Context , collection string , offset i
 }
 
 // Each calls fn with every document in a collection, decrypted, a page at a
-// time. Returning an error from fn stops it and is returned.
+// time, leaving out the parts of attachments (PutFile). Returning an error from fn stops it and is returned.
 func ( client *Client ) Each( ctx context.Context , collection string , fn func( meta Meta , data json.RawMessage ) error ) ( err error ) {
 	offset := 0
 	for offset >= 0 {
@@ -390,6 +391,8 @@ func ( client *Client ) Each( ctx context.Context , collection string , fn func(
 		path := "/api/collections/" + url.PathEscape( collection ) + "/docs?include_body=true&" + pageQuery( offset , 200 )
 		if err = client.call( ctx , http.MethodGet , path , nil , &reply ); err != nil { return }
 		for _ , row := range reply.Docs {
+			// A piece of an attachment, not JSON: GetFile reads those.
+			if strings.HasPrefix( row.ID , filePartPrefix ) { continue }
 			var data json.RawMessage
 			if err = client.open( ctx , collection , row.ID , row.Meta , row.Body , &data ); err != nil { return }
 			if err = fn( row.Meta , data ); err != nil { return }
@@ -580,23 +583,11 @@ func pageQuery( offset int , limit int ) string {
 // call sends one request and decodes the reply into out, or turns a refusal
 // into the matching error.
 func ( client *Client ) call( ctx context.Context , method string , path string , body any , out any ) ( err error ) {
-	var reader io.Reader
+	var encoded []byte
 	if body != nil {
-		encoded , marshal_err := json.Marshal( body )
-		if marshal_err != nil { return marshal_err }
-		reader = bytes.NewReader( encoded )
+		if encoded , err = json.Marshal( body ); err != nil { return }
 	}
-	request , err := http.NewRequestWithContext( ctx , method , client.base + path , reader )
-	if err != nil { return }
-	request.Header.Set( "Authorization" , "Bearer " + client.apiKey )
-	request.Header.Set( "Accept" , "application/json" )
-	if body != nil {
-		request.Header.Set( "Content-Type" , "application/json" )
-	}
-	response , err := client.http.Do( request )
-	if err != nil { return }
-	defer response.Body.Close()
-	raw , err := io.ReadAll( io.LimitReader( response.Body , 64 << 20 ) )
+	response , raw , err := client.send( ctx , method , path , encoded , repeatable( method , path , body ) )
 	if err != nil { return }
 	if response.StatusCode >= 200 && response.StatusCode < 300 {
 		if out != nil {

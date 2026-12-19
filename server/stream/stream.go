@@ -227,14 +227,27 @@ func Serve( c fiber.Ctx , hub *Hub , still func() bool ) ( err error ) {
 // is asked about each one (see client.accept). The opening "changed", and the
 // one after a dropped event, always go.
 func ServeOnly( c fiber.Ctx , hub *Hub , accept func( event string , data string ) bool , still func() bool ) ( err error ) {
+	err = serveWith( c , hub , accept , func() {} , func( writer *bufio.Writer , connection net.Conn , joined *client ) {
+		pump( writer , connection , joined , still )
+	} )
+	return
+}
+
+// serveWith joins hub and answers with a stream that run writes. done runs
+// once, when it is over or was never started.
+func serveWith( c fiber.Ctx , hub *Hub , accept func( event string , data string ) bool , done func() , run func( writer *bufio.Writer , connection net.Conn , joined *client ) ) ( err error ) {
 	c.Set( fiber.HeaderContentType , "text/event-stream" )
 	c.Set( fiber.HeaderCacheControl , "no-store" )
 	// Without this nginx holds events back to fill a buffer.
 	c.Set( "X-Accel-Buffering" , "no" )
-	if c.Method() == fiber.MethodHead { return }
+	if c.Method() == fiber.MethodHead {
+		done()
+		return
+	}
 
 	joined , subscribe_err := hub.subscribe( accept )
 	if subscribe_err != nil {
+		done()
 		c.Set( fiber.HeaderCacheControl , "" )
 		c.Set( fiber.HeaderContentType , fiber.MIMEApplicationJSON )
 		err = c.Status( fiber.StatusServiceUnavailable ).JSON( fiber.Map{ "error": ErrFull.Error() } )
@@ -244,13 +257,14 @@ func ServeOnly( c fiber.Ctx , hub *Hub , accept func( event string , data string
 	// The connection ends with the stream rather than going back to keep-alive.
 	c.RequestCtx().SetConnectionClose()
 	c.Response().SetBodyStreamWriter( func( writer *bufio.Writer ) {
+		defer done()
 		defer hub.unsubscribe( joined )
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				log.Printf( "[stream] writer panicked: %v" , recovered )
 			}
 		}()
-		pump( writer , connection , joined , still )
+		run( writer , connection , joined )
 	} )
 	return
 }
@@ -286,4 +300,44 @@ func send( writer *bufio.Writer , connection net.Conn , frame string ) ( ok bool
 	if _ , err := writer.WriteString( frame ); err != nil { return }
 	ok = writer.Flush() == nil
 	return
+}
+
+// settle is how long a looking stream waits after a nudge before it looks, so
+// a burst of writes is one look.
+const settle = 100 * time.Millisecond
+
+// ServeLook is Serve for a stream that has to work out for itself whether a
+// nudge concerns it: hub's events never reach the client, they only wake look,
+// which answers the frames to send (Format; "" for none) and whether the
+// stream may go on. look also runs when the stream opens and on every
+// heartbeat, so nothing missed stays missed. It runs after the request has
+// ended, so it must not touch c. done runs once when the stream has ended, or
+// was refused.
+func ServeLook( c fiber.Ctx , hub *Hub , accept func( event string , data string ) bool , look func() ( frames string , ok bool ) , done func() ) ( err error ) {
+	err = serveWith( c , hub , accept , done , func( writer *bufio.Writer , connection net.Conn , joined *client ) {
+		pumpLook( writer , connection , joined , look )
+	} )
+	return
+}
+
+func pumpLook( writer *bufio.Writer , connection net.Conn , joined *client , look func() ( frames string , ok bool ) ) {
+	frames , ok := look()
+	if ok == false || send( writer , connection , retryFrame + frames ) == false { return }
+	ticker := time.NewTicker( heartbeat )
+	defer ticker.Stop()
+	for {
+		quiet := ""
+		select {
+		case <-joined.gone:
+			return
+		case <-joined.queue:
+			time.Sleep( settle )
+			for len( joined.queue ) > 0 { <-joined.queue }
+		case <-ticker.C:
+			quiet = pingFrame
+		}
+		if frames , ok = look(); ok == false { return }
+		if frames == "" { frames = quiet }
+		if frames != "" && send( writer , connection , frames ) == false { return }
+	}
 }

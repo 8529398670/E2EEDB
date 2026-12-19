@@ -282,6 +282,14 @@ op , err := store.SetOp( ctx , "invoices" , client.NewID() , invoice , client.Mu
 results , err := store.Batch( ctx , []client.Op{ op , client.DeleteOp( "invoices" , old.ID , client.IfVersion( old.Version ) ) } ,
 	client.AllOrNothing() , client.IfFeed( page.Feed ) )
 
+_ , err = client.Update( ctx , store , "stock" , "shirts" , func( item *Item , found bool ) error { item.Count-- ; return nil } )  // again if someone got there first
+found , err := store.GetMany( ctx , []client.Ref{ { Collection: "invoices" , ID: "a" } } )  // any number, in order
+access , err := store.Access( ctx )     // what this key reaches, when it expires, what is left
+err = store.Listen( ctx , func( heard client.Heard ) { ... } )  // runs until ctx ends; see "Live updates"
+
+file , err := store.PutFile( ctx , "invoices" , "scan.pdf" , "application/pdf" , reader )  // keep file in a document
+err = store.GetFile( ctx , file , writer )
+
 rotation , err := store.RotateKeys( ctx , "projects" )  // after revoking someone's access key
 ```
 
@@ -295,8 +303,15 @@ this master key's own, or would not be: pass `AllowShared` to write anyway),
 `ErrRolledBack` (the server sent keys from before a rotation this client has
 seen), and `*APIError` for anything else. A
 client that cached a collection's keys before they were rotated fetches the
-new ones by itself (`Set` and `MoveDoc` retry once on `ErrStaleKey`). The
-package depends only on the standard library and `golang.org/x/crypto`.
+new ones by itself (`Set` and `MoveDoc` retry once on `ErrStaleKey`).
+
+A request is sent again up to three times, waiting longer each time (or as long
+as `Retry-After` says, up to a minute), after `429` and `503`, which mean
+nothing was done. After a lost connection, `502` or `504`, only what is safe
+twice is: reads, and writes and deletes with `IfVersion`. `WithRetries( 0 )`
+turns it off, and the context ends the waiting.
+
+The package depends only on the standard library and `golang.org/x/crypto`.
 
 ### Sync
 
@@ -335,6 +350,72 @@ Three things to know:
   through a backup instead, which gives every account a new one.
 
 Change numbers are counted per account.
+
+### Live updates
+
+`GET /api/docs/stream` is a stream of server-sent events that says when there is
+something to fetch, so nobody has to ask again and again:
+
+```
+event: docs
+data: {"feed":"<feed>","seq":42}
+
+event: folders
+data: 1
+```
+
+`docs` comes first when the stream opens, then after every write, with the
+newest change number the key can see. Call `GET /api/changes` when `feed` or
+`seq` is not what you have. `folders` means a collection was made, renamed,
+moved, deleted or given other keys. No document or id is ever in it, and an
+access key hears only about its own collection and those under it: a write
+elsewhere in the account sends it nothing.
+
+The stream ends when the key is revoked or expires. One key may have 64 open,
+and one account 256. `EventSource` cannot send an `Authorization` header, so
+with an API key read it with `fetch`: `DocsApi` in the browser and `Listen` in
+Go do, and connect again by themselves. A proxy in between must not buffer it.
+
+### Reading many, and what a key may do
+
+`POST /api/docs/get` `{ "docs": [ { "collection" , "id" } ] }` reads up to 100
+documents from one moment. The answer has one entry for each, in order, with
+`doc` left out where there is none. It ends early at 8 MiB (`more: true`): ask
+again for the rest.
+
+`GET /api/docs/access` says which `collection` the key is for (`""` for the
+whole account), whether it may `write`, when it `expires_at`, `used_bytes` and
+`quota_bytes`, the size limits, and its rate limit.
+
+### Files
+
+An attachment is cut into parts of 360,000 bytes. Each part is an ordinary
+document in the collection, sealed and signed like any other, with the raw
+bytes in place of JSON and the id `_file_<file id>_<part number>`. So quotas,
+access keys, backups and key rotation cover files with nothing more to do. The
+change feed names parts but never carries their bodies, even with
+`include_body=true`: a client downloads a file when it is opened, not every file
+with every sync.
+
+What describes the file goes in a document, so only someone with the keys sees
+its name, type and exact size:
+
+```json
+{ "file": "<id>" , "collection": "notes" , "size": 812345 , "part": 360000 ,
+  "hash": "<BLAKE2b-256 of the whole file, base64>" , "name": "cat.jpg" , "type": "image/jpeg" }
+```
+
+Both clients write and read it (`putFile`, `getFile`, `deleteFile`). They check
+every part and then the hash of the whole, so a missing, swapped or shortened
+part is an error and never a damaged file. Things to know:
+
+- A file never changes. To replace one, store a new one and delete the old.
+- Deleting the document does not delete its file: call `deleteFile` as well.
+- The parts stay in the collection they were stored in. Moving the document to
+  another collection does not move them, and the description still finds them.
+- The server sees how many parts a file has and how big they are.
+- Files count against the quota like any document. Base64 makes them a third
+  larger on the way, not once stored.
 
 ### Conditional writes
 
@@ -706,36 +787,91 @@ be in WebAssembly.
 
 ### Using the browser client in another app
 
-Three files work in any page, without this app's screens. Copy them unchanged
-and load them in this order:
+These files work in any page, without this app's screens. Copy them unchanged
+and load them in this order; leave out the last one or two if you do not need
+them:
 
 ```html
 <script src="/js/docs_crypto.js"></script>   <!-- fetches /vendor/sodium.js when first needed -->
-<script src="/js/docs_client.js"></script>
+<script src="/js/docs_client.js"></script>   <!-- keys, sealing, opening, files -->
+<script src="/js/docs_api.js"></script>      <!-- the requests, with retries -->
+<script src="/js/docs_sync.js"></script>     <!-- offline copy and syncing -->
 ```
 
-`DocsCrypto.SODIUM_PATH` says where `vendor/sodium.js` is served. Give
-`DocsClient` an object that reaches the server; the file lists its methods,
-and only `allCollections` is needed to read and write in collections that have
-keys:
+`DocsCrypto.SODIUM_PATH` says where `vendor/sodium.js` is served.
 
 ```js
 await DocsCrypto.load();
-const client = new DocsClient( { api: {
-  allCollections: ( offset , limit ) => getJSON( "/api/collections?offset=" + offset + "&limit=" + limit ),
-} } );
-client.scope = DocsCrypto.parseToken( accessToken );   // or client.key = DocsCrypto.parseKey( masterKey )
+const token = DocsCrypto.parseToken( accessToken );
+const api = new DocsApi( { base: "https://docs.example.com" , key: token.api_key } );
+const client = new DocsClient( { api: api } );
+client.scope = token;                 // or client.key = DocsCrypto.parseKey( masterKey )
 client.holdScope();
 
-const body = await client.sealBody( "notes" , DocsCrypto.newId() , JSON.stringify( note ) );  // keep it, send it, send it again
-const text = await client.openBody( row.collection , row.id , row.body );
+await client.writeDoc( "notes" , DocsCrypto.newId() , note , 0 );
+await client.updateDoc( "notes" , id , ( note ) => ( { ...note , done: true } ) );   // no one's edit is lost
+const { value , version } = await client.readDoc( "notes" , id );
+const file = await client.putFile( "notes" , input.files[ 0 ] );
+const bytes = await client.getFile( file );
 ```
 
-On `stale_key`, call `client.forgetKeys()` and `client.folders.refresh()`, then
-seal again (`sealAndSend` does both). Errors carry a `code` (`wrong_key`,
-`corrupt`, `rolled_back`, `rotating`, `read_only`, `no_folder`, `cancelled`).
-Keys stay in memory; the only thing stored is which key rotations this device
-has seen, in IndexedDB.
+The server answers no cross-origin requests, so a page on another site goes
+through its own server: give `DocsApi` a path there as `base` (`"/e2eedb"`),
+leave `key` out, and let that server add the `Authorization` header. The API key
+then never reaches the browser, and the keys that open documents never reach
+that server. Any object with the same methods will do in place of `DocsApi`.
+
+Errors carry `code` (`wrong_key`, `corrupt`, `missing`, `rolled_back`,
+`rotating`, `read_only`, `no_folder`, `cancelled`, `offline`), or `status` and
+`payload` when the server refused. Keys stay in memory; `DocsClient` stores only
+which key rotations this device has seen, in IndexedDB.
+
+### An app that works offline
+
+`DocsSync` keeps a copy of the documents on the device, saves every edit there
+first, and sends and fetches whenever it can:
+
+```js
+const sync = new DocsSync( { client: client , name: "my-app" } );
+sync.on( "change" , ( changed ) => redraw( changed ) );      // [ { collection , id } ], from here or elsewhere
+sync.on( "status" , ( status ) => showStatus( status ) );    // { state , pending , refused , live , last_sync , error }
+sync.on( "conflict" , ( edit ) => showConflict( edit ) );
+await sync.start();                                          // ready at once, online or not
+
+const record = await sync.get( "notes" , id );               // { value , pending , ... } or null
+await sync.put( "notes" , id , edited , { from: record } );  // saved here; sent when it can be
+await sync.update( "notes" , id , ( note ) => ( { ...note , done: true } ) );
+await sync.delete( "notes" , id );
+const notes = await sync.list( "notes" );
+const file = await sync.putFile( "notes" , input.files[ 0 ] );   // works offline too
+```
+
+It takes care of batches, lost answers, retries, live updates, several tabs,
+restored backups and `sync_expired`.
+
+- **When two edits meet**, they are merged field by field against what the edit
+  started from. Where both changed the same field, this device's stays. Pass
+  `from`, the record the person was looking at, and a form left open does not
+  undo newer changes either. An edit to a document deleted elsewhere is dropped,
+  and a delete of one edited elsewhere is too. Whenever something gave way,
+  `conflict` gets `{ collection , id , base , mine , theirs , result , clashes }`,
+  with the paths of the fields in `clashes`.
+- **Your own rules:** pass `merge( edit )` and answer the merged value, or
+  `null` for no document. `DocsSync.mergeFields( edit )` is the default, to call
+  for the rest.
+- **Refused edits** (too large, over quota) wait, and do not hold up the others:
+  `pending()` names them with the reason, `discard( collection , id )` gives one
+  up.
+- **On the device** everything is stored as the server stores it: encrypted,
+  with ids, sizes and versions in the clear. `wipe()` deletes it all, and
+  `close()` only stops. Use one `name` for each account or access token. The
+  browser may clear a site's storage when space is short unless
+  `navigator.storage.persist()` was granted, so ask for it.
+- **Rotating keys** cuts every access token off: `state` is then `signed_out`,
+  and what was still waiting under the old token cannot be sent with a new one.
+  Let devices finish syncing first.
+- `only( collection )` keeps just some collections, and `store: new
+  SyncMemory()` keeps nothing after the page closes.
 
 ## Running it
 

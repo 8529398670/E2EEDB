@@ -76,6 +76,7 @@ type Handlers struct {
 	// APIDoc is config/api.md, set by main.go: the /docs/api page reads it.
 	APIDoc []byte
 
+	docStreams    *docStreams
 	uiEventBudget eventBudget
 	readiness     readiness
 }
@@ -89,6 +90,7 @@ func New( manager *instances.Manager , settings *config.Holder , guard *security
 		Static:   static_server,
 		Codes:    models.NewAttemptGuard[ models.ScopedID ]( models.AttemptMaxFailures ),
 		Version:  version,
+		docStreams: newDocStreams(),
 	}
 	return
 }

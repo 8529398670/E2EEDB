@@ -688,6 +688,23 @@
         ],
         "type": "object"
       },
+      "DocRef": {
+        "properties": {
+          "collection": {
+            "description": "The collection's id: 1-64 of A-Z a-z 0-9 _ -",
+            "type": "string"
+          },
+          "id": {
+            "description": "The document's id: 1-128 of A-Z a-z 0-9 _ - (no dots).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection",
+          "id"
+        ],
+        "type": "object"
+      },
       "DocWritten": {
         "properties": {
           "collection": {
@@ -768,6 +785,32 @@
         },
         "required": [
           "error"
+        ],
+        "type": "object"
+      },
+      "FoundDoc": {
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "doc": {
+            "description": "Absent: there is no live document there, or it is outside your key's collection.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Doc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection",
+          "id"
         ],
         "type": "object"
       },
@@ -7396,7 +7439,7 @@
             }
           },
           {
-            "description": "Add each live document's ciphertext. A page with bodies stops early at 8 MiB of them; more then says so.",
+            "description": "Add each live document's ciphertext, except a file part's (an id starting _file_; see README.md, Files). A page with bodies stops early at 8 MiB of them; more then says so.",
             "in": "query",
             "name": "include_body",
             "schema": {
@@ -8863,6 +8906,108 @@
         ]
       }
     },
+    "/api/docs/access": {
+      "get": {
+        "description": "The collection it reaches, whether it may write, when it expires, what is used and left, and the limits to split requests by.",
+        "operationId": "get_api_docs_access",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "collection": {
+                      "description": "The collection an access key is for: it reaches that one and those under it. \"\" for the whole account.",
+                      "type": "string"
+                    },
+                    "doc_count": {
+                      "type": "integer"
+                    },
+                    "expires_at": {
+                      "description": "When the API key stops working; absent for one that does not expire, and for a browser session.",
+                      "format": "date-time",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "max_batch": {
+                      "description": "Most documents in one POST /api/docs/batch or /api/docs/get.",
+                      "type": "integer"
+                    },
+                    "max_body_bytes": {
+                      "description": "Largest one request may be, as sent: the whole JSON body, base64 included.",
+                      "type": "integer"
+                    },
+                    "max_doc_bytes": {
+                      "description": "Largest one document may be, in ciphertext bytes.",
+                      "type": "integer"
+                    },
+                    "quota_bytes": {
+                      "description": "0: no quota. For an access key, what its shared folder may hold.",
+                      "type": "integer"
+                    },
+                    "rate_limit": {
+                      "description": "Requests this key may make per window; for a browser session, its address's.",
+                      "type": "integer"
+                    },
+                    "used_bytes": {
+                      "description": "What counts against quota_bytes; for an access key, in its own collections.",
+                      "type": "integer"
+                    },
+                    "window_seconds": {
+                      "type": "integer"
+                    },
+                    "write": {
+                      "description": "Whether it may write and delete documents.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "collection",
+                    "doc_count",
+                    "max_batch",
+                    "max_body_bytes",
+                    "max_doc_bytes",
+                    "quota_bytes",
+                    "rate_limit",
+                    "used_bytes",
+                    "window_seconds",
+                    "write"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "What your key may do",
+        "tags": [
+          "Documents"
+        ]
+      }
+    },
     "/api/docs/batch": {
       "post": {
         "description": "Up to 100 writes and deletes, run in order in one transaction, each with its own if_version. 200 carries one result for each op, in order: look at every status, since some may be refused while the rest applied. With atomic, 200 means all of them applied; otherwise 409 batch_refused carries the same results and nothing was written. Safe to send again as it was after a lost answer: what already landed answers 200 with repeated. The same document twice in one batch is 400. Each document may be up to max_doc_bytes and the whole request up to max_body_bytes (both in GET /api/collections); a longer request is 413 with nothing applied.",
@@ -8962,6 +9107,142 @@
           }
         ],
         "summary": "Write and delete many documents",
+        "tags": [
+          "Documents"
+        ]
+      }
+    },
+    "/api/docs/get": {
+      "post": {
+        "description": "Up to 100 documents by collection and id, with their ciphertext, as they were at one moment. One that is not there has no doc. Only a read, for viewers too; it is a POST because the list is long.",
+        "operationId": "post_api_docs_get",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "csrf_token": {
+                    "description": "From GET /api/me. Browser sessions only.",
+                    "type": "string"
+                  },
+                  "docs": {
+                    "description": "The documents to read.",
+                    "items": {
+                      "$ref": "#/components/schemas/DocRef"
+                    },
+                    "maxItems": 100,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "docs"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "docs": {
+                      "description": "One for each asked for, in the same order.",
+                      "items": {
+                        "$ref": "#/components/schemas/FoundDoc"
+                      },
+                      "type": "array"
+                    },
+                    "more": {
+                      "description": "The answer ended early, at 8 MiB of ciphertext: ask again for the ones after the last.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "docs",
+                    "more"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Read many documents",
+        "tags": [
+          "Documents"
+        ]
+      }
+    },
+    "/api/docs/stream": {
+      "get": {
+        "description": "Server-sent events. docs carries {\"feed\":F,\"seq\":N}: the feed, and the newest change number you can see in it. It comes first when the stream opens, then after every write. Call GET /api/changes when either is not what you have. folders means a collection was made, renamed, moved, deleted or given other keys: read GET /api/collections again. The stream ends when the key stops working. With an API key, send it in the Authorization header as always (fetch can; EventSource cannot). At most 64 at once for one key.",
+        "operationId": "get_api_docs_stream",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Hear when documents change",
         "tags": [
           "Documents"
         ]

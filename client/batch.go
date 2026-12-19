@@ -6,6 +6,7 @@ import (
 	errors "errors"
 	http "net/http"
 	strconv "strconv"
+	strings "strings"
 )
 
 // Syncing many documents: ChangedDocs brings what changed with the documents
@@ -28,7 +29,8 @@ const MaxBatch = 100
 
 // ChangedDoc is one change with its document. Data is nil for a delete, and
 // when Err is set: this document could not be opened (ErrWrongKey,
-// ErrCorrupt), which does not stop the others.
+// ErrCorrupt), which does not stop the others. It is also nil for a part of an
+// attachment (PutFile), which the feed only names: GetFile fetches those.
 type ChangedDoc struct {
 	Meta
 	Data json.RawMessage
@@ -62,7 +64,7 @@ func ( client *Client ) ChangedDocs( ctx context.Context , since int64 , limit i
 	docs := make( []ChangedDoc , 0 , len( reply.Changes ) )
 	for _ , row := range reply.Changes {
 		doc := ChangedDoc{ Meta: row.Meta }
-		if row.Deleted == false {
+		if row.Deleted == false && strings.HasPrefix( row.ID , filePartPrefix ) == false {
 			doc.Err = client.open( ctx , row.Collection , row.ID , row.Meta , row.Body , &doc.Data )
 			if doc.Err != nil {
 				if errors.Is( doc.Err , ErrWrongKey ) == false && errors.Is( doc.Err , ErrCorrupt ) == false { return page , doc.Err }

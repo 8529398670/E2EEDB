@@ -70,7 +70,12 @@ class DocsClient {
   //   deleteDoc( id , doc , version )       POST /api/collections/<id>/docs/<doc>/delete
   //   rotateCollection( id , locks )        POST /api/collections/<id>/rotate
   //   commitRotation( id )                  POST /api/collections/<id>/rotate/commit
-  // Reading and writing in folders that have their keys needs only the first.
+  //   doc( id , doc )                       GET  /api/collections/<id>/docs/<doc>
+  //   getDocs( refs )                       POST /api/docs/get
+  //   batch( request )                      POST /api/docs/batch
+  // docs_api.js has all of them ready made. Sealing and opening in folders that
+  // have their keys needs only the first; updateDoc and the files need the last
+  // three and setDoc.
   //
   // folders: the folder tree, { get( id ) , refresh() , subtree( id ) }; its
   // own DocsFolders when left out.
@@ -684,7 +689,7 @@ class DocsClient {
         let text = null;
         if ( old && named === DocsCrypto.b64( old.id ) ) {
           try {
-            text = DocsCrypto.openCollection( old , row.id , row.body );
+            text = DocsCrypto.openCollectionBytes( old , row.id , row.body );
           } catch ( error ) {
             if ( error.code !== "corrupt" ) throw error;
           }
@@ -706,4 +711,177 @@ class DocsClient {
     }
     return { sealed: count , dropped: dropped };
   }
+
+  // ---- whole documents ------------------------------------------------------
+
+  // A document as { value , version , updated_at }, or null when there is none.
+  async readDoc( collection , id ) {
+    let row;
+    try {
+      row = await this.api.doc( collection , id );
+    } catch ( error ) {
+      if ( error.status === 404 ) return null;
+      throw error;
+    }
+    return { value: JSON.parse( await this.openBody( collection , id , row.body ) ) , version: row.version , updated_at: row.updated_at };
+  }
+
+  // Seals and writes value. version: 0 only if there is none yet, n only over
+  // version n; left out, whatever is there.
+  async writeDoc( collection , id , value , version ) {
+    return this.sealAndSend( collection , id , JSON.stringify( value ) , ( body ) => this.api.setDoc( collection , id , body , version ) );
+  }
+
+  // Reads a document, runs change( value ) on it (null when there is none),
+  // and writes what it answers, starting over with the newer document whenever
+  // someone else wrote in between, so no edit is lost. change may run several
+  // times. Answering undefined leaves the document as it is.
+  async updateDoc( collection , id , change ) {
+    for ( let attempt = 0; ; attempt++ ) {
+      const now = await this.readDoc( collection , id );
+      const value = await change( now ? now.value : null );
+      if ( value === undefined ) return now;
+      try {
+        const done = await this.writeDoc( collection , id , value , now ? now.version : 0 );
+        return { value: value , version: done.version , updated_at: done.updated_at };
+      } catch ( error ) {
+        if ( !( error.payload && error.payload.error === "version_conflict" ) || attempt >= 20 ) throw error;
+        await new Promise( ( resolve ) => setTimeout( resolve , Math.random() * 25 * ( attempt + 1 ) ) );
+      }
+    }
+  }
+
+  // ---- files (README.md, "Files") -------------------------------------------
+  //
+  // A file is cut into parts, each sealed as a document of its own, and
+  // described by a small object to keep in the document it belongs to:
+  // { file , collection , size , part , hash , name , type }.
+
+  partIds( file ) {
+    const whole = ( n ) => Number.isSafeInteger( n ) && n >= 0;
+    if ( !file || !/^[A-Za-z0-9_-]{1,64}$/.test( file.file || "" ) || !whole( file.size ) || !whole( file.part ) || file.part < 1 || file.size / file.part > 1 << 20 ) throw DocsCrypto.fail( "corrupt" );
+    return Array.from( { length: Math.ceil( file.size / file.part ) } , ( _ , at ) => DocsClient.FILE_PART + file.file + "_" + at );
+  }
+
+  // Cuts content (a Blob, File, ArrayBuffer or Uint8Array) up and hands
+  // keep( id , body , at , count ) each sealed part in turn. Answers the file's
+  // description.
+  async cutFile( collection , content , about , keep ) {
+    const sodium = DocsCrypto.sodium;
+    const blob = typeof content.arrayBuffer === "function";
+    const bytes = blob ? null : new Uint8Array( content.buffer || content , content.byteOffset || 0 , content.byteLength );
+    const file = { file: DocsCrypto.newId() , collection: collection , size: blob ? content.size : bytes.length , part: DocsClient.FILE_PART_BYTES };
+    const named = Object.assign( { name: content.name , type: content.type } , about );
+    if ( named.name ) file.name = named.name;
+    if ( named.type ) file.type = named.type;
+    const ids = this.partIds( file );
+    const sum = sodium.crypto_generichash_init( null , 32 );
+    for ( let at = 0; at < ids.length; at++ ) {
+      const from = at * file.part , to = Math.min( from + file.part , file.size );
+      const part = blob ? new Uint8Array( await content.slice( from , to ).arrayBuffer() ) : bytes.subarray( from , to );
+      sodium.crypto_generichash_update( sum , part );
+      await keep( ids[ at ] , await this.sealBody( collection , ids[ at ] , part ) , at , ids.length );
+    }
+    file.hash = DocsCrypto.b64( sodium.crypto_generichash_final( sum , 32 ) );
+    return file;
+  }
+
+  // Opens a file's parts, asking take( ids ) for a few sealed bodies at a time
+  // (in order), and checks the whole. Answers its bytes.
+  async joinFile( file , take ) {
+    const sodium = DocsCrypto.sodium;
+    const ids = this.partIds( file );
+    const sum = sodium.crypto_generichash_init( null , 32 );
+    const parts = [];
+    for ( let start = 0; start < ids.length; start += DocsClient.FILES_AT_ONCE ) {
+      const group = ids.slice( start , start + DocsClient.FILES_AT_ONCE );
+      const bodies = await take( group );
+      for ( let at = 0; at < group.length; at++ ) {
+        if ( !bodies[ at ] ) throw DocsCrypto.fail( "missing" );
+        const part = DocsCrypto.openCollectionBytes( await this.openingKey( file.collection , bodies[ at ] ) , group[ at ] , bodies[ at ] );
+        if ( part.length !== Math.min( file.part , file.size - ( start + at ) * file.part ) ) throw DocsCrypto.fail( "corrupt" );
+        sodium.crypto_generichash_update( sum , part );
+        parts.push( part );
+      }
+    }
+    if ( DocsCrypto.b64( sodium.crypto_generichash_final( sum , 32 ) ) !== file.hash ) throw DocsCrypto.fail( "corrupt" );
+    const bytes = new Uint8Array( file.size );
+    parts.forEach( ( part , at ) => bytes.set( part , at * file.part ) );
+    return bytes;
+  }
+
+  // The sealed bodies of refs ({ collection , id }), in order; null for one
+  // that is not there.
+  async fetchBodies( refs ) {
+    const rows = await this.fetchDocs( refs );
+    return rows.map( ( row ) => ( row ? row.body : null ) );
+  }
+
+  // refs' documents still sealed, in order, null for one that is not there,
+  // in as many requests as it takes.
+  async fetchDocs( refs ) {
+    const found = [];
+    while ( found.length < refs.length ) {
+      const asked = refs.slice( found.length , found.length + 100 );
+      const reply = await this.api.getDocs( asked );
+      if ( !reply.docs.length || reply.docs.length > asked.length ) throw DocsCrypto.fail( "corrupt" );
+      reply.docs.forEach( ( row , at ) => {
+        if ( row.collection !== asked[ at ].collection || row.id !== asked[ at ].id ) throw DocsCrypto.fail( "corrupt" );
+        found.push( row.doc || null );
+      } );
+    }
+    return found;
+  }
+
+  // Encrypts and uploads a file. about: { name , type }, a File's own when left
+  // out. progress( done , count ) counts parts. If it fails, what was uploaded
+  // is deleted again.
+  async putFile( collection , content , about , progress ) {
+    const sent = [];
+    try {
+      return await this.cutFile( collection , content , about , async ( id , body , at , count ) => {
+        sent.push( id );
+        await this.api.setDoc( collection , id , body , 0 );
+        if ( progress ) progress( at + 1 , count );
+      } );
+    } catch ( error ) {
+      try { await this.dropParts( collection , sent ); } catch ( again ) { /* the first failure is the one to tell */ }
+      throw error;
+    }
+  }
+
+  // A file's bytes: new Blob( [ bytes ] , { type: file.type } ) shows it.
+  async getFile( file , progress ) {
+    let done = 0;
+    const count = this.partIds( file ).length;
+    return this.joinFile( file , async ( ids ) => {
+      const bodies = await this.fetchBodies( ids.map( ( id ) => ( { collection: file.collection , id: id } ) ) );
+      done += ids.length;
+      if ( progress ) progress( done , count );
+      return bodies;
+    } );
+  }
+
+  // Deletes a file. Deleting the document that describes it does not, so do
+  // both. Parts already gone are fine.
+  async deleteFile( file ) {
+    await this.dropParts( file.collection , this.partIds( file ) );
+  }
+
+  async dropParts( collection , ids ) {
+    for ( let start = 0; start < ids.length; start += 100 ) {
+      const ops = ids.slice( start , start + 100 ).map( ( id ) => ( { op: "delete" , collection: collection , id: id } ) );
+      const reply = await this.api.batch( { ops: ops } );
+      const refused = reply.results.find( ( result ) => result.status !== 200 && result.status !== 404 );
+      if ( refused ) throw Object.assign( new Error( refused.error ) , { status: refused.status , payload: refused } );
+    }
+  }
 }
+
+// Starts the id of every file part: FILE_PART , the file's id , "_" , its
+// number. The change feed names parts and never carries them.
+DocsClient.FILE_PART = "_file_";
+// How much of a file one part holds: two fit in a request at the server's
+// default limits.
+DocsClient.FILE_PART_BYTES = 360000;
+DocsClient.FILES_AT_ONCE = 16;

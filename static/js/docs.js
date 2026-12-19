@@ -416,6 +416,7 @@ const Docs = Object.assign( new DocsClient( {
   // not hold: another master key (a private envelope), or not its
   // collection's.
   keyBadge( row ) {
+    if ( this.isFilePart( row.id ) ) return Dom.badge( I18n.get( "docs.file_part" ) , "secondary" );
     if ( !this.hasKey() || !row.body ) return null;
     const named = DocsCrypto.envelopeKeyId( row.body );
     let mine = "";
@@ -448,6 +449,7 @@ const Docs = Object.assign( new DocsClient( {
     await Pager.load( "docs-table" , "docs" , ( offset ) => Api.docs( collection , offset , this.pageSize , this.hasKey() ) , ( row ) => {
       seen.add( row.id );
       const badge = this.keyBadge( row );
+      const part = this.isFilePart( row.id );
       const pick = Dom.el( "input" , {
         class: "form-check-input",
         attrs: { type: "checkbox" , "aria-label": this.say( "docs.pick_doc" , { id: row.id } ) },
@@ -464,13 +466,13 @@ const Docs = Object.assign( new DocsClient( {
         Dom.el( "td" , { text: this.size( row.size ) } ),
         Dom.el( "td" , { children: [ Dom.when( row.updated_at , "" ) ] } ),
         Dom.el( "td" , { children: [ Dom.rowActions( row.id , [
-          Dom.el( "button" , {
+          part ? null : Dom.el( "button" , {
             class: "btn btn-sm btn-outline-primary",
             text: I18n.get( "docs.open_button" ),
             attrs: { "aria-label": this.say( "docs.open_doc" , { id: row.id } ) },
             on: { click: () => this.openDoc( collection , row.id ) },
           } ),
-          writable ? Dom.el( "button" , {
+          writable && !part ? Dom.el( "button" , {
             class: "btn btn-sm btn-outline-secondary",
             text: I18n.get( "docs.move_to_button" ),
             attrs: { "aria-label": this.say( "docs.move_doc" , { id: row.id } ) },
@@ -491,7 +493,7 @@ const Docs = Object.assign( new DocsClient( {
         ].filter( Boolean ) , 1 ) ] } ),
       ] } );
       // Dragging a ticked row takes every ticked one with it.
-      if ( writable ) Drag.attach( tr , {
+      if ( writable && !part ) Drag.attach( tr , {
         icon: "bi-file-earmark-lock",
         payload: () => ( { kind: "docs" , from: collection , ids: this.picked.has( row.id ) ? Array.from( this.picked ) : [ row.id ] } ),
         label: () => this.picked.has( row.id ) && this.picked.size > 1 ? this.say( "docs.drag_many" , { count: this.picked.size } ) : row.id,
@@ -558,9 +560,16 @@ const Docs = Object.assign( new DocsClient( {
     if ( chosen ) await this.moveDocs( from , ids , chosen );
   },
 
+  // A piece of an attachment an app stored (README.md, "Files"): not JSON to
+  // open, and the file would not be found if it moved.
+  isFilePart( id ) {
+    return id.startsWith( DocsClient.FILE_PART );
+  },
+
   // Moves one document: opens it, seals it for its new place, and swaps them
   // on the server in one step. Answers the new version.
   async moveOne( from , id , to , ifVersion ) {
+    if ( this.isFilePart( id ) ) throw DocsCrypto.fail( "file_part" );
     const doc = await Api.doc( from , id );
     if ( ifVersion !== undefined && doc.version !== ifVersion ) {
       const error = new Error( "version_conflict" );
@@ -751,6 +760,10 @@ const Docs = Object.assign( new DocsClient( {
 
   async openDoc( collection , id ) {
     if ( !this.needKey() ) return;
+    if ( this.isFilePart( id ) ) {
+      App.showError( DocsCrypto.message( "file_part" ) );
+      return;
+    }
     let doc;
     try {
       doc = await Api.doc( collection , id );

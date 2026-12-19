@@ -553,6 +553,7 @@ func ( handlers *Handlers ) createCollection( c fiber.Ctx , in *createCollection
 		err = handlers.docRefusalFor( c , create_err )
 		return
 	}
+	handlers.docsChanged( c , foldersChanged )
 	row := newCollectionRow( entry )
 	reply = &row
 	return
@@ -599,6 +600,7 @@ func ( handlers *Handlers ) updateCollection( c fiber.Ctx , in *updateCollection
 		err = handlers.docRefusalFor( c , update_err )
 		return
 	}
+	handlers.docsChanged( c , foldersChanged )
 	row := newCollectionRow( entry )
 	reply = &row
 	return
@@ -644,6 +646,7 @@ func ( handlers *Handlers ) deleteCollection( c fiber.Ctx , in *deleteCollection
 		err = handlers.docRefusal( delete_err )
 		return
 	}
+	handlers.docsChanged( c , foldersChanged )
 	reply = &deleteCollectionReply{ Done: deleted.Done , Collections: deleted.Collections , Docs: deleted.Docs }
 	if deleted.Done == false {
 		reply.Collections = []string{}
@@ -716,6 +719,7 @@ func ( handlers *Handlers ) rotateKeys( c fiber.Ctx , in *rotateRequest ) ( repl
 		err = handlers.docRefusal( stage_err )
 		return
 	}
+	handlers.docsChanged( c , foldersChanged )
 	reply = &rotateReply{ Started: rotation.Started , Revoked: []string{} , Pending: rotation.Pending }
 	if rotation.Started {
 		handlers.audit( c , logs.KindAdmin , "collection keys rotation started" , fiber.Map{ "collection": in.Collection , "collections": len( rotation.Subtree ) } )
@@ -760,6 +764,7 @@ func ( handlers *Handlers ) commitRotation( c fiber.Ctx , in *collectionPath ) (
 		err = handlers.docRefusal( commit_err )
 		return
 	}
+	handlers.docsChanged( c , foldersChanged )
 	handlers.audit( c , logs.KindAdmin , "collection keys rotated" , fiber.Map{ "collection": in.Collection , "collections": len( ids ) } )
 	// The start already cut these keys off (each folder was born again);
 	// revoking any left over, a second time, keeps the keys list true.
@@ -803,6 +808,7 @@ func ( handlers *Handlers ) abortRotation( c fiber.Ctx , in *collectionPath ) ( 
 		err = handlers.docRefusal( abort_err )
 		return
 	}
+	handlers.docsChanged( c , foldersChanged )
 	handlers.audit( c , logs.KindAdmin , "collection keys rotation called off" , fiber.Map{ "collection": in.Collection , "collections": len( ids ) } )
 	reply = &abortRotationReply{ Collections: ids }
 	return
@@ -926,6 +932,7 @@ func ( handlers *Handlers ) setDoc( c fiber.Ctx , in *setDocRequest ) ( reply *d
 		err = handlers.docRefusal( set_err )
 		return
 	}
+	handlers.docsChanged( c , docsWritten )
 	reply = &docWritten{ docMeta: newDocMeta( doc ) , Repeated: doc.Repeated }
 	return
 }
@@ -957,6 +964,7 @@ func ( handlers *Handlers ) deleteDoc( c fiber.Ctx , in *deleteDocRequest ) ( re
 		err = handlers.docRefusal( delete_err )
 		return
 	}
+	handlers.docsChanged( c , docsWritten )
 	reply = &docDeleted{ docChange: newDocChange( doc , true ) , Repeated: doc.Repeated }
 	return
 }
@@ -1013,6 +1021,7 @@ func ( handlers *Handlers ) moveDoc( c fiber.Ctx , in *moveDocRequest ) ( reply 
 		err = handlers.docRefusal( move_err )
 		return
 	}
+	handlers.docsChanged( c , docsWritten )
 	reply = &moveDocReply{ Doc: newDocMeta( moved ) , Deleted: newDocChange( gone , true ) }
 	return
 }
@@ -1161,6 +1170,7 @@ func ( handlers *Handlers ) batchDocs( c fiber.Ctx , in *batchRequest ) ( reply 
 		err = handlers.docRefusal( batch_err )
 		return
 	}
+	handlers.docsChanged( c , docsWritten )
 	rows := make( []batchResult , len( results ) )
 	for index , result := range results {
 		if rows[ index ] , err = handlers.batchResultOf( in.Ops[ index ] , result , applied ); err != nil { return }
@@ -1176,7 +1186,7 @@ func ( handlers *Handlers ) batchDocs( c fiber.Ctx , in *batchRequest ) ( reply 
 type listChangesRequest struct {
 	Since       int64  `json:"since,omitempty" query:"since" jsonschema:"minimum=0" jsonschema_description:"The next_since of your last call. Default 0: everything." error:"since must be 0 or more"`
 	Limit       int    `json:"limit,omitempty" query:"limit" jsonschema:"minimum=1,maximum=1000,default=200" jsonschema_description:"Changes to return. Default 200." error:"limit must be 1-1000"`
-	IncludeBody string `json:"include_body,omitempty" query:"include_body" jsonschema:"enum=true" jsonschema_description:"Add each live document's ciphertext. A page with bodies stops early at 8 MiB of them; more then says so." error:"include_body must be true"`
+	IncludeBody string `json:"include_body,omitempty" query:"include_body" jsonschema:"enum=true" jsonschema_description:"Add each live document's ciphertext, except a file part's (an id starting _file_; see README.md, Files). A page with bodies stops early at 8 MiB of them; more then says so." error:"include_body must be true"`
 }
 
 type listChangesReply struct {
@@ -1216,7 +1226,7 @@ func ( handlers *Handlers ) listChanges( c fiber.Ctx , in *listChangesRequest ) 
 	reply = &listChangesReply{ Feed: page.Feed , Changes: make( []docFeedRow , 0 , len( page.Docs ) ) , NextSince: in.Since , More: page.More }
 	for _ , doc := range page.Docs {
 		row := docFeedRow{ docChange: newDocChange( doc , doc.Deleted ) }
-		if query.Bodies && doc.Deleted == false { row.Body = base64.StdEncoding.EncodeToString( doc.Body ) }
+		if len( doc.Body ) > 0 { row.Body = base64.StdEncoding.EncodeToString( doc.Body ) }
 		reply.Changes = append( reply.Changes , row )
 		reply.NextSince = doc.Seq
 	}

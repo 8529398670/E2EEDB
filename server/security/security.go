@@ -646,40 +646,12 @@ func hasBearer( c fiber.Ctx ) ( result bool ) {
 // keys, so turning the feature off actually closes the door: the header stops
 // being believed at all, and existing keys stop authenticating.
 func ( guard *Guard ) resolveAPIKey( c fiber.Ctx ) ( actor *Actor ) {
-	if guard.cfg().APIKeysEnabled == false { return }
-
-	// The scheme and the key, split on any whitespace, and nothing else.
-	parts := strings.Fields( c.Get( fiber.HeaderAuthorization ) )
-	if len( parts ) != 2 || strings.EqualFold( parts[ 0 ] , "bearer" ) == false { return }
-	credential := parts[ 1 ]
-
-	scope , ok := ScopeOf( credential )
-	if ok == false { return }
-	store , give_back , open_err := guard.open( scope )
-	if open_err != nil {
-		noteOffline( c , open_err )
-		return
-	}
-	key , user := models.LoadAPIKey( store , credential )
-	if user == nil {
-		give_back()
-		return
-	}
-	// A service account is ProjectPortal's. While auth.portal is off its keys
-	// are not believed; they stay, so switching it back on lets the portal in
-	// again with the same key.
-	if user.IsService() && guard.cfg().PortalEnabled == false {
-		give_back()
-		return
-	}
+	scope , store , key , user , give_back , open_err := guard.loadBearer( c.Get( fiber.HeaderAuthorization ) )
+	if open_err != nil { noteOffline( c , open_err ) }
+	if user == nil { return }
 	if scope == "" { scope = guard.legacyScope() }
-	// An instance the owner switched keys off for believes none (INST-32).
-	if instance , found := guard.Instances.Get( scope ); found && instance.AuthOverrides.APIKeysOff {
-		give_back()
-		return
-	}
 	guard.bind( c , scope , store , give_back )
-	guard.NoteLegacy( "key" , credential )
+	guard.NoteLegacy( "key" , strings.Fields( c.Get( fiber.HeaderAuthorization ) )[ 1 ] )
 
 	actor = &Actor{
 		User:   user,
@@ -688,6 +660,55 @@ func ( guard *Guard ) resolveAPIKey( c fiber.Ctx ) ( actor *Actor ) {
 		// role is what was asked for, this is what is granted.
 		Role: models.NarrowRole( user.Role , key.Role ),
 	}
+	return
+}
+
+// loadBearer is the key an Authorization header holds, if it is believed
+// now, with its account and the database they live in (scope "" for a legacy
+// credential). user is nil otherwise, and nothing is left to release.
+func ( guard *Guard ) loadBearer( header string ) ( scope string , store *db.Store , key *models.APIKey , user *models.User , release func() , open_err error ) {
+	release = func() {}
+	if guard.cfg().APIKeysEnabled == false { return }
+
+	// The scheme and the key, split on any whitespace, and nothing else.
+	parts := strings.Fields( header )
+	if len( parts ) != 2 || strings.EqualFold( parts[ 0 ] , "bearer" ) == false { return }
+
+	scope , ok := ScopeOf( parts[ 1 ] )
+	if ok == false { return }
+	opened , give_back , open_err := guard.open( scope )
+	if open_err != nil { return }
+	found , holder := models.LoadAPIKey( opened , parts[ 1 ] )
+	named := scope
+	if named == "" { named = guard.legacyScope() }
+	instance , known := guard.Instances.Get( named )
+	switch {
+	case holder == nil:
+	// A service account is ProjectPortal's. While auth.portal is off its keys
+	// are not believed; they stay, so switching it back on lets the portal in
+	// again with the same key.
+	case holder.IsService() && guard.cfg().PortalEnabled == false:
+	// An instance the owner switched keys off for believes none (INST-32).
+	case known && instance.AuthOverrides.APIKeysOff:
+	default:
+		store , key , user , release = opened , found , holder , give_back
+		return
+	}
+	give_back()
+	return
+}
+
+// Recheck is who a stream is for, asked again after its request has ended
+// (middleware checks only when it connects): the key in header, or with no
+// header the session in cookie, as the request was resolved. user is nil when
+// it is not good any more. release must be called.
+func ( guard *Guard ) Recheck( header string , cookie string ) ( store *db.Store , key *models.APIKey , user *models.User , release func() ) {
+	if strings.TrimSpace( header ) != "" {
+		_ , store , key , user , release , _ = guard.loadBearer( header )
+		return
+	}
+	store , session , user , _ , release := guard.LoadCookieSession( cookie )
+	if session == nil || user == nil || user.Disabled() { user = nil }
 	return
 }
 
@@ -705,7 +726,7 @@ func ( guard *Guard ) RestrictScopedKeys( c fiber.Ctx ) ( err error ) {
 		return
 	}
 	path := c.Path()
-	if path == "/api/collections" || strings.HasPrefix( path , "/api/collections/" ) || path == "/api/changes" || path == "/api/docs/batch" {
+	if path == "/api/collections" || strings.HasPrefix( path , "/api/collections/" ) || path == "/api/changes" || strings.HasPrefix( path , "/api/docs/" ) {
 		err = c.Next()
 		return
 	}
@@ -791,8 +812,11 @@ func ( guard *Guard ) RequireSession( c fiber.Ctx ) ( err error ) {
 	return
 }
 
+// DocsGetPath reads many documents at once (routes/docs_live.go).
+const DocsGetPath = "/api/docs/get"
+
 // ViewerMayCall is what a viewer may send besides reads (portal contract v2,
-// role viewer): signing out, ending its own sessions (one, several at once, or
+// role viewer): reading many documents at once, signing out, ending its own sessions (one, several at once, or
 // all the others), and cancelling its own login link. Everything else that is not GET, HEAD or OPTIONS answers 403 view_only
 // (ViewOnly). path may be a real path or a route's template; both match.
 func ViewerMayCall( method string , path string ) ( ok bool ) {
@@ -801,6 +825,9 @@ func ViewerMayCall( method string , path string ) ( ok bool ) {
 		ok = true
 	case method != fiber.MethodPost:
 	case path == "/api/logout" || path == "/api/account/login-link/cancel":
+		ok = true
+	// A read, sent as a POST only because the list of documents is long.
+	case path == DocsGetPath:
 		ok = true
 	case path == "/api/account/sessions/revoke-others":
 		ok = true
@@ -840,7 +867,7 @@ var viewLinkHidden = []string{
 // the account's sign-in settings, and signing out. Everything else answers
 // 403 view_only, before the viewer rule is asked (ViewOnly).
 func ViewLinkMayCall( method string , path string ) ( ok bool ) {
-	if method == fiber.MethodPost && ( path == "/api/logout" || path == "/api/view" ) {
+	if method == fiber.MethodPost && ( path == "/api/logout" || path == "/api/view" || path == DocsGetPath ) {
 		ok = true
 		return
 	}

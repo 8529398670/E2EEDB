@@ -370,6 +370,7 @@ func run() ( err error ) {
 		// whole timeout for any page left open.
 		notifier.Close()
 		log_stream.Close()
+		handlers.CloseStreams()
 		drain()
 	}()
 

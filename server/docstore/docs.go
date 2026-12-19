@@ -5,6 +5,7 @@ import (
 	slices "slices"
 	errors "errors"
 	regexp "regexp"
+	strconv "strconv"
 	time "time"
 )
 
@@ -51,6 +52,13 @@ func ValidEnvelope( body []byte ) bool {
 	}
 	return false
 }
+
+// FilePartPrefix starts the id of every file part: an encrypted piece of an
+// attachment, which a client stores as a document of its own (README.md,
+// "Files"). Everything treats a part as any other document, except that the
+// change feed never carries its body: a client downloads a file when it is
+// opened, not every file with every sync.
+const FilePartPrefix = "_file_"
 
 // Doc is one document, live or deleted. Body is nil for a tombstone, and for
 // a listing that did not ask for bodies.
@@ -462,7 +470,8 @@ type ChangesQuery struct {
 	Root  string
 	Since int64
 	Limit int
-	// Bodies adds each live document's ciphertext. MaxBytes, when above
+	// Bodies adds each live document's ciphertext, file parts
+	// (FilePartPrefix) aside. MaxBytes, when above
 	// zero, then ends the page early once they add up to that much; it
 	// always holds at least one change.
 	Bodies   bool
@@ -495,7 +504,7 @@ func ( store *Store ) Changes( user_id uint64 , query ChangesQuery ) ( page Chan
 		return
 	}
 	body_column := "NULL"
-	if query.Bodies { body_column = "body" }
+	if query.Bodies { body_column = `CASE WHEN substr( doc_id , 1 , ` + strconv.Itoa( len( FilePartPrefix ) ) + ` ) = '` + FilePartPrefix + `' THEN NULL ELSE body END` }
 	columns := `SELECT collection , doc_id , version , seq , updated_at , deleted , size , ` + body_column + ` FROM docs `
 	statement := columns + `WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?`
 	arguments := []any{ user_id , query.Since , query.Limit + 1 }
@@ -513,12 +522,12 @@ func ( store *Store ) Changes( user_id uint64 , query ChangesQuery ) ( page Chan
 		var updated int64
 		var deleted int
 		if err = rows.Scan( &doc.Collection , &doc.ID , &doc.Version , &doc.Seq , &updated , &deleted , &doc.Size , &doc.Body ); err != nil { return }
-		full := query.Bodies && query.MaxBytes > 0 && len( page.Docs ) > 0 && used + doc.Size > query.MaxBytes
+		full := query.Bodies && query.MaxBytes > 0 && len( page.Docs ) > 0 && used + len( doc.Body ) > query.MaxBytes
 		if full || len( page.Docs ) == query.Limit {
 			page.More = true
 			break
 		}
-		used += doc.Size
+		used += len( doc.Body )
 		doc.UpdatedAt = fromMillis( updated )
 		doc.Deleted = deleted != 0
 		page.Docs = append( page.Docs , doc )

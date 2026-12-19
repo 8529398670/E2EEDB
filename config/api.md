@@ -58,7 +58,10 @@ An error reply is a JSON object whose `error` says what went wrong.
 | POST | [`/api/collections/{collection}/rotate`](#post-apicollectionscollectionrotate) | Start rotating a collection's keys | browser session or API key, anyone signed in |
 | POST | [`/api/collections/{collection}/rotate/abort`](#post-apicollectionscollectionrotateabort) | Call off rotating a collection's keys | browser session or API key, anyone signed in |
 | POST | [`/api/collections/{collection}/rotate/commit`](#post-apicollectionscollectionrotatecommit) | Finish rotating a collection's keys | browser session or API key, anyone signed in |
+| GET | [`/api/docs/access`](#get-apidocsaccess) | What your key may do | browser session or API key, anyone signed in |
 | POST | [`/api/docs/batch`](#post-apidocsbatch) | Write and delete many documents | browser session or API key, anyone signed in |
+| POST | [`/api/docs/get`](#post-apidocsget) | Read many documents | browser session or API key, anyone signed in |
+| GET | [`/api/docs/stream`](#get-apidocsstream) | Hear when documents change | browser session or API key, anyone signed in |
 | GET | [`/api/keyring`](#get-apikeyring) | Your wrapped master key | browser session only, anyone signed in |
 | POST | [`/api/keyring`](#post-apikeyring) | Set or change your passphrase | browser session only, anyone signed in |
 
@@ -79,7 +82,7 @@ Every write and delete in your account after change number since, oldest first; 
 |---|---|---|---|---|---|
 | `since` | query | integer | no | at least 0 | The next_since of your last call. Default 0: everything. |
 | `limit` | query | integer | no | 1 to 1000; default `200` | Changes to return. Default 200. |
-| `include_body` | query | string | no | one of `true` | Add each live document's ciphertext. A page with bodies stops early at 8 MiB of them; more then says so. |
+| `include_body` | query | string | no | one of `true` | Add each live document's ciphertext, except a file part's (an id starting _file_; see README.md, Files). A page with bodies stops early at 8 MiB of them; more then says so. |
 
 **Reply 200**: Success
 
@@ -466,6 +469,33 @@ Once every collection in the subtree has its new lockbox and every collection en
 |---|---|---|---|---|
 | `collections` | array of string | yes |  | Every collection now on its new keys, parents first. |
 
+### GET /api/docs/access
+
+What your key may do
+
+The collection it reaches, whether it may write, when it expires, what is used and left, and the limits to split requests by.
+
+|  |  |
+|---|---|
+| Who may call | browser session or API key, anyone signed in |
+| Errors | 401, 404, 429, 503 |
+
+**Reply 200**: Success
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `collection` | string | yes |  | The collection an access key is for: it reaches that one and those under it. "" for the whole account. |
+| `doc_count` | integer | yes |  |  |
+| `expires_at` | string (date-time) or null | no |  | When the API key stops working; absent for one that does not expire, and for a browser session. |
+| `max_batch` | integer | yes |  | Most documents in one POST /api/docs/batch or /api/docs/get. |
+| `max_body_bytes` | integer | yes |  | Largest one request may be, as sent: the whole JSON body, base64 included. |
+| `max_doc_bytes` | integer | yes |  | Largest one document may be, in ciphertext bytes. |
+| `quota_bytes` | integer | yes |  | 0: no quota. For an access key, what its shared folder may hold. |
+| `rate_limit` | integer | yes |  | Requests this key may make per window; for a browser session, its address's. |
+| `used_bytes` | integer | yes |  | What counts against quota_bytes; for an access key, in its own collections. |
+| `window_seconds` | integer | yes |  |  |
+| `write` | boolean | yes |  | Whether it may write and delete documents. |
+
 ### POST /api/docs/batch
 
 Write and delete many documents
@@ -491,6 +521,46 @@ Up to 100 writes and deletes, run in order in one transaction, each with its own
 | Field | Type | Required | Limits | Description |
 |---|---|---|---|---|
 | `results` | array of [`BatchResult`](#batchresult) | yes |  | One for each op, in the same order. |
+
+### POST /api/docs/get
+
+Read many documents
+
+Up to 100 documents by collection and id, with their ciphertext, as they were at one moment. One that is not there has no doc. Only a read, for viewers too; it is a POST because the list is long.
+
+|  |  |
+|---|---|
+| Who may call | browser session or API key, anyone signed in |
+| Errors | 400, 401, 403, 404, 429, 503 |
+
+**Request body**
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `csrf_token` | string | no |  | From GET /api/me. Browser sessions only. |
+| `docs` | array of [`DocRef`](#docref) | yes |  | The documents to read. |
+
+**Reply 200**: Success
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `docs` | array of [`FoundDoc`](#founddoc) | yes |  | One for each asked for, in the same order. |
+| `more` | boolean | yes |  | The answer ended early, at 8 MiB of ciphertext: ask again for the ones after the last. |
+
+### GET /api/docs/stream
+
+Hear when documents change
+
+Server-sent events. docs carries {"feed":F,"seq":N}: the feed, and the newest change number you can see in it. It comes first when the stream opens, then after every write. Call GET /api/changes when either is not what you have. folders means a collection was made, renamed, moved, deleted or given other keys: read GET /api/collections again. The stream ends when the key stops working. With an API key, send it in the Authorization header as always (fetch can; EventSource cannot). At most 64 at once for one key.
+
+|  |  |
+|---|---|
+| Who may call | browser session or API key, anyone signed in |
+| Errors | 401, 404, 429, 503 |
+
+**Reply 200**: Success
+
+Text, as `text/event-stream`.
 
 ### GET /api/keyring
 
@@ -3590,6 +3660,13 @@ The shapes the routes above refer to by name.
 | `updated_at` | string (date-time) | yes |  |  |
 | `version` | integer | yes |  | Goes up by one on every write and delete. A new document starts at its change number (seq), so one made again after its tombstone was purged never repeats an old version. |
 
+### DocRef
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `collection` | string | yes |  | The collection's id: 1-64 of A-Z a-z 0-9 _ - |
+| `id` | string | yes |  | The document's id: 1-128 of A-Z a-z 0-9 _ - (no dots). |
+
 ### DocWritten
 
 | Field | Type | Required | Limits | Description |
@@ -3610,6 +3687,14 @@ The shapes the routes above refer to by name.
 | `error` | string | yes |  |  |
 | `field` | string | no |  | On a 400 about one field: its name. |
 | `request_id` | string | no |  | On a 5xx: the reference that finds this failure in the log. |
+
+### FoundDoc
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `collection` | string | yes |  |  |
+| `doc` | [`Doc`](#doc) or null | no |  | Absent: there is no live document there, or it is outside your key's collection. |
+| `id` | string | yes |  |  |
 
 ### IPNames
 

@@ -288,13 +288,14 @@ const DocsCrypto = {
     return this.join( body , this.utf8( collection ) , new Uint8Array( [ 0 ] ) , this.utf8( id ) );
   },
 
-  // JSON text in, base64 collection envelope out (sealed and signed).
+  // JSON text (or a file part's bytes) in, base64 collection envelope out
+  // (sealed and signed).
   sealCollection( key , id , text , nonce ) {
     const sodium = this.sodium;
     if ( !key.sign ) throw this.fail( "read_only" );
     const header = this.join( new Uint8Array( [ this.ENVELOPE_COLLECTION ] ) , key.id );
     nonce = nonce || sodium.randombytes_buf( this.NONCE_BYTES );
-    const sealed = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt( this.utf8( text ) , this.associated( header , key.collection , id ) , null , nonce , key.enc );
+    const sealed = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt( typeof text === "string" ? this.utf8( text ) : text , this.associated( header , key.collection , id ) , null , nonce , key.enc );
     const body = this.join( header , nonce , sealed );
     return this.b64( this.join( body , sodium.crypto_sign_detached( this.signed( body , key.collection , id ) , key.sign ) ) );
   },
@@ -302,6 +303,16 @@ const DocsCrypto = {
   // Base64 collection envelope in, JSON text out, after checking its
   // signature.
   openCollection( key , id , body ) {
+    const plain = this.openCollectionBytes( key , id , body );
+    try {
+      return this.sodium.to_string( plain );
+    } catch ( error ) {
+      throw this.fail( "corrupt" );
+    }
+  },
+
+  // openCollection for what may not be text: a part of a file.
+  openCollectionBytes( key , id , body ) {
     const sodium = this.sodium;
     const bytes = this.unb64( body );
     const header_end = 1 + this.KEY_ID_BYTES;
@@ -312,8 +323,7 @@ const DocsCrypto = {
     if ( !sodium.crypto_sign_verify_detached( bytes.subarray( signed_end ) , this.signed( signed_part , key.collection , id ) , key.verify ) ) throw this.fail( "corrupt" );
     const nonce = bytes.subarray( header_end , header_end + this.NONCE_BYTES );
     try {
-      const plain = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt( null , signed_part.subarray( header_end + this.NONCE_BYTES ) , this.associated( bytes.subarray( 0 , header_end ) , key.collection , id ) , nonce , key.enc );
-      return sodium.to_string( plain );
+      return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt( null , signed_part.subarray( header_end + this.NONCE_BYTES ) , this.associated( bytes.subarray( 0 , header_end ) , key.collection , id ) , nonce , key.enc );
     } catch ( error ) {
       throw this.fail( "corrupt" );
     }
